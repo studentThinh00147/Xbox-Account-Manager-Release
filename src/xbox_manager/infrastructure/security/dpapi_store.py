@@ -28,8 +28,12 @@ class WindowsDpapiSecretStore:
     def __init__(self) -> None:
         self._is_windows = platform.system() == "Windows"
         if self._is_windows:
-            self._crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
-            self._kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            windll = getattr(ctypes, "windll", None)
+            if windll is None:
+                self._is_windows = False
+                return
+            self._crypt32 = windll.crypt32
+            self._kernel32 = windll.kernel32
             self._local_free = self._kernel32.LocalFree
             self._local_free.restype = wintypes.HLOCAL
             self._local_free.argtypes = [wintypes.HLOCAL]

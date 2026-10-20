@@ -26,6 +26,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Install Linux GUI Libraries (Ubuntu only)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3
+
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -52,7 +58,6 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: uv run pytest -v --cov=xbox_manager --cov-report=term-missing --cov-fail-under=80
 
-      # Trên nhánh Windows, tự động build bản test .exe để tester tải về nghiệm thu (Internal QA Artifact)
       - name: Build Test Executable (Windows only)
         if: matrix.os == 'windows-latest' && github.event_name == 'push'
         run: |

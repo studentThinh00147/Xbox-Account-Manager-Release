@@ -3,7 +3,7 @@ name: Release Windows Executable
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+*'   # Chỉ trigger khi push tag chuẩn: v1.0.0, v1.2.0-beta.1, v1.0.1, v.v.
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
 
 concurrency:
   group: release-${{ github.ref }}
@@ -56,7 +56,6 @@ jobs:
         id: check_prerelease
         shell: bash
         run: |
-          # Nếu tag chứa -beta, -rc, -alpha thì đánh dấu là Prerelease trên GitHub
           if [[ "${{ github.ref_name }}" =~ -(beta|alpha|rc) ]]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
           else
