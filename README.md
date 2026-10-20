@@ -24,8 +24,7 @@ Xbox-Account-Manager/
 │   ├── PRD.md                                      # Yêu cầu sản phẩm (Product Requirements)
 │   ├── TechSpec.md                                 # Đặc tả kỹ thuật nền tảng
 │   ├── DatabaseSchema.md                           # Thiết kế CSDL SQLite & DDL
-│   ├── Architecture.md                             # Tài liệu kiến trúc hệ thống
-│   └── INFRA_IMPLEMENTATION_PLAN.md                # Kế hoạch triển khai hạ tầng chi tiết
+│   └── Architecture.md                             # Tài liệu kiến trúc hệ thống
 │
 ├── src/
 │   └── xbox_manager/
