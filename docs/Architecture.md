@@ -1,11 +1,11 @@
 # TÀI LIỆU KIẾN TRÚC HỆ THỐNG (SYSTEM ARCHITECTURE SPECIFICATION)
 
 ## Dự án: Xbox Account Manager (Windows Desktop)
-**Tài liệu tham chiếu chuẩn kỹ thuật (Architecture Reference Baseline)**  
-*Phiên bản:* 1.0.0  
-*Trạng thái:* Phê duyệt kiến trúc (Architecture Approved)  
-*Tech Stack cốt lõi:* Python 3.12+, PySide6 (Qt for Python), SQLite (WAL), Windows DPAPI / Keyring, uv, PyInstaller  
-*Mục tiêu tải:* Quản lý 1.000 - 5.000 tài khoản cục bộ, phản hồi UI mượt mà (60 FPS)  
+**Tài liệu tham chiếu chuẩn kỹ thuật (Architecture Reference Baseline)**
+*Phiên bản:* 1.0.0
+*Trạng thái:* Phê duyệt kiến trúc (Architecture Approved)
+*Tech Stack cốt lõi:* Python 3.12+, PySide6 (Qt for Python), SQLite (WAL), Windows DPAPI / Keyring, uv, PyInstaller
+*Mục tiêu MVP:* Tối đa 1.000 tài khoản theo PRD; 5.000 tài khoản chỉ là ngưỡng stress-test, chưa phải cam kết sản phẩm.
 
 ---
 
@@ -15,7 +15,7 @@
 Xbox Account Manager là một ứng dụng máy tính cá nhân chạy độc lập (Local-First, Self-Contained Windows Desktop Application). Hệ thống có các đặc thù kỹ thuật then chốt:
 - **Backend-less (Không có máy chủ riêng):** Ứng dụng không giao tiếp với bất kỳ server trung gian hoặc dịch vụ đám mây của bên thứ ba nào. Mọi hoạt động lưu trữ, tính toán trạng thái và mã hóa bảo mật đều diễn ra 100% trên thiết bị máy khách (Client PC).
 - **Trực tiếp tương tác với hạ tầng dịch vụ Microsoft/Xbox:** Ứng dụng gửi yêu cầu trực tiếp từ IP của máy người dùng tới các endpoint xác thực và quản lý tài khoản của Microsoft.
-- **Quy mô dữ liệu mục tiêu:** Quản lý tập trung từ **1.000 đến tối đa 5.000 tài khoản** trên một máy tính cá nhân.
+- **Quy mô MVP:** Tối đa **1.000 tài khoản** trên một máy tính cá nhân. Stress-test ở 5.000 dòng dùng để đánh giá headroom, không mở rộng cam kết MVP.
 
 ```
 +-----------------------------------------------------------------------------------+
@@ -32,10 +32,10 @@ Xbox Account Manager là một ứng dụng máy tính cá nhân chạy độc l
 |                                 |   Windows Keyring   |         | System (Logs)|  |
 |                                 +---------------------+         +--------------+  |
 +--------------------------------------------|--------------------------------------+
-                                             | Direct HTTPS / WebView2
+                                             | Direct HTTPS
                                              v
                       +---------------------------------------------+
-                      |   Microsoft Identity & Xbox Live Services   |
+                      |   Microsoft Login & Xbox Internal APIs   |
                       +---------------------------------------------+
 ```
 
@@ -45,7 +45,7 @@ Dưới góc độ kiến trúc, tải của một ứng dụng 1.000 tài kho�
 
 | Khía cạnh tải | Đánh giá & Rủi ro tiềm ẩn (Bottleneck) | Giải pháp thiết kế kiến trúc xử lý triệt để |
 | :--- | :--- | :--- |
-| **Giao diện người dùng (UI Rendering & Filtering)** | Việc hiển thị đồng thời 1.000 - 5.000 dòng dữ liệu nếu dùng Widget thông thường (`QTableWidget`) sẽ tiêu tốn hàng trăm MB RAM và gây giật khung hình (lag/freeze > 500ms) khi gõ tìm kiếm hoặc sắp xếp. | Sử dụng mô hình **Model/View ảo hóa (Virtualization Architecture)** thông qua `QAbstractTableModel` và `QSortFilterProxyModel`. Qt chỉ render các cell đang hiển thị trên màn hình (viewport ~30 dòng). Tốc độ cuộn và lọc đạt < 50ms (vượt xa chỉ tiêu NFR-01 ≤ 300ms). |
+| **Giao diện người dùng (UI Rendering & Filtering)** | Việc hiển thị đồng thời 1.000 dòng MVP (và 5.000 dòng trong stress-test) nếu dùng Widget thông thường (`QTableWidget`) sẽ tiêu tốn hàng trăm MB RAM và gây giật khung hình (lag/freeze > 500ms) khi gõ tìm kiếm hoặc sắp xếp. | Sử dụng mô hình **Model/View ảo hóa (Virtualization Architecture)** thông qua `QAbstractTableModel` và `QSortFilterProxyModel`. Qt chỉ render các cell đang hiển thị trên màn hình (viewport ~30 dòng). Tốc độ cuộn và lọc đạt < 50ms (vượt xa chỉ tiêu NFR-01 ≤ 300ms). |
 | **I/O Đĩa & Tranh chấp khóa (Disk I/O & Database Locks)** | Khi background worker đồng bộ 1.000 tài khoản và ghi kết quả liên tục xuống đĩa, nếu dùng chế độ SQLite mặc định (Rollback Journal), thao tác ghi sẽ khóa toàn bộ CSDL (`SQLITE_BUSY`), khiến UI bị đơ khi người dùng nhấp chuột. | Kích hoạt chế độ **SQLite WAL (Write-Ahead Logging)** kết hợp `PRAGMA synchronous = NORMAL`. UI Thread thực hiện đọc đồng thời với Background Writer Thread mà không hề bị chặn. Áp dụng kỹ thuật Batch Update theo từng cụm (ví dụ mỗi batch 20 accounts commit 1 lần) để giảm I/O flush. |
 | **Giới hạn tốc độ mạng (Network Rate Limiting / 429 Too Many Requests)** | Nếu ứng dụng mở đồng thời 50-100 kết nối HTTP để quét 1.000 tài khoản cùng lúc, Microsoft Identity Platform sẽ kích hoạt ngay cơ chế chặn IP, khóa phiên đăng nhập hoặc ép giải mã CAPTCHA/MFA hàng loạt. | Thiết kế **Token Bucket / Concurrency Throttling** trong `SyncService`. Giới hạn mặc định tối đa 3–5 tác vụ đồng thời, kèm độ trễ ngẫu nhiên có bước nhảy (Random Jitter: 800ms - 1500ms) giữa các request, mô phỏng hành vi truy cập tự nhiên. |
 | **Chiếm dụng bộ nhớ (Memory Footprint)** | Nạp 1.000 bản ghi dữ liệu thô dạng đối tượng Python nặng có thể làm tăng footprint không cần thiết. | Sử dụng cấu trúc dữ liệu nhẹ: Python `dataclasses(slots=True)` hoặc `NamedTuple` cho Entity/DTO. Toàn bộ dataset 1.000 tài khoản chiếm < 5 MB RAM; tổng RAM toàn ứng dụng duy trì ổn định ở mức **60 - 90 MB**, khởi động < 1.5 giây. |
@@ -90,7 +90,7 @@ Kiến trúc được lựa chọn là **Pragmatic Clean Architecture** (Clean A
 | - Entities (Account, Balance)       | | - SQLite Repository (WAL)              |
 | - Value Objects (Currency, Status)  | | - Windows DPAPI Secret Store           |
 | - Protocols / Interfaces (Ports)    | | - MS Reverse API Client (HTTPX)        |
-| - Domain Exceptions                 | | - WebView2 Headless / Interactive Auth |
+| - Domain Exceptions                 | | - Reverse Microsoft Login / Internal API Client |
 +-------------------------------------+ +----------------------------------------+
 ```
 
@@ -101,16 +101,16 @@ Kiến trúc được lựa chọn là **Pragmatic Clean Architecture** (Clean A
 - **Thành phần:**
   - `entities`: `Account`, `SyncBatch`, `SyncError`.
   - `value_objects`: `AuthState`, `SyncStatus`, `CurrencyCode`, `BalanceSource`.
-  - `interfaces` (Ports): `AccountRepositoryProtocol`, `SecretStoreProtocol`, `BalanceProviderProtocol`.
-  - `exceptions`: `AccountDuplicateError`, `AuthenticationExpiredError`, `ProviderRateLimitError`.
+  - `interfaces` (Ports): `AccountRepositoryProtocol`, `SecretStoreProtocol`, `BalanceSourceProtocol`.
+  - `exceptions`: `AccountDuplicateError`, `AuthenticationExpiredError`, `BalanceRateLimitError`.
 
 #### Phân tầng 2: Infrastructure Layer (Hạ tầng kỹ thuật & Bộ điều hợp - Adapters)
 - **Đặc điểm:** Hiện thực hóa (implement) các Interfaces được định nghĩa ở Core Domain.
 - **Thành phần:**
   - `database`: Triển khai SQLite repository với cơ chế Connection Pooling an toàn theo luồng, thực thi DDL schema và migration.
   - `security`: `WindowsDpapiSecretStore` sử dụng thư viện `keyring` / Windows API (`CryptProtectData`) để mã hóa token phạm vi `CurrentUser`.
-  - `network`: `MicrosoftApiClient` sử dụng `httpx` với connection pooling, retry logic, timeout an toàn.
-  - `browser`: `WebView2AuthAdapter` tương tác với runtime nhúng khi cần người dùng đăng nhập tương tác (MFA/2FA).
+  - `network`: `MicrosoftBalanceClient` sử dụng `httpx` với connection pooling, retry logic, timeout an toàn.
+  - `auth`: adapter Reverse Microsoft Login; yêu cầu người dùng hoàn tất các bước xác minh tương tác khi dịch vụ yêu cầu, không tự động hóa MFA/CAPTCHA.
 
 #### Phân tầng 3: Application / Service Layer (Điều phối kịch bản sử dụng - Use Cases)
 - **Đặc điểm:** Chứa logic điều phối luồng nghiệp vụ ứng dụng, nhận chỉ thị và trả kết quả độc lập với giao diện.
@@ -218,7 +218,7 @@ Xbox-Account-Manager/
 │       │   ├── __init__.py
 │       │   ├── entities.py                 # Account, SyncBatch, SyncAccountError dataclasses
 │       │   ├── value_objects.py            # AuthState, SyncStatus, CurrencyCode enums
-│       │   ├── protocols.py                # Repository, SecretStore, BalanceProvider Interfaces
+│       │   ├── protocols.py                # Repository, SecretStore, BalanceSource interface
 │       │   └── exceptions.py               # Domain-specific custom exceptions
 │       │
 │       ├── services/                       # 2. APPLICATION / SERVICE LAYER (Use Cases)
@@ -240,11 +240,9 @@ Xbox-Account-Manager/
 │       │   │   ├── __init__.py
 │       │   │   ├── dpapi_store.py          # Triển khai SecretStoreProtocol qua Windows DPAPI
 │       │   │   └── sanitizer.py            # Làm sạch dữ liệu, che token/mật khẩu trong log
-│       │   └── providers/
+│       │   └── microsoft/
 │       │       ├── __init__.py
-│       │       ├── base.py                 # Abstract BalanceProvider Base Class
-│       │       ├── ms_reverse_api.py       # Adapter gọi trực tiếp API qua HTTPX
-│       │       └── webview_provider.py     # Adapter tương tác WebView2 DOM
+│       │       └── balance_client.py       # Reverse Login và Internal API adapters
 │       │
 │       ├── ui/                             # 4. PRESENTATION LAYER (PySide6 MVVM)
 │       │   ├── __init__.py
@@ -315,7 +313,7 @@ Xbox-Account-Manager/
    - Kiểm thử toàn vẹn dữ liệu khi kích hoạt Migration Schema từ phiên bản cũ sang mới.
    - Kiểm thử thuật toán làm sạch log (Log Sanitization) đảm bảo không có bất kỳ chuỗi token/cookie nào lọt ra file log.
 3. **Performance Benchmark Tests (Kiểm thử tải & chỉ số hiệu năng):**
-   - Tự động sinh ngẫu nhiên 1.000 đến 5.000 bản ghi tài khoản mẫu.
+   - Tạo 1.000 bản ghi cho kiểm thử hiệu năng theo MVP; tùy chọn 5.000 bản ghi làm stress-test ngoài cam kết.
    - Đo đạc thời gian nạp dữ liệu vào `AccountTableModel` và thời gian lọc tìm kiếm qua `AccountProxyModel`.
    - **Tiêu chí Pass/Fail của cổng kiểm thử:**
      - Thời gian filter 1.000 dòng theo ký tự gõ: **≤ 150 ms** (Ngưỡng an toàn PRD NFR-01: ≤ 300 ms).
@@ -343,7 +341,7 @@ Mọi Pull Request muốn được merge vào nhánh chính phải vượt qua 4
 ### 6.2. Định danh phiên bản (Semantic Versioning 2.0.0)
 Định dạng phiên bản tuân thủ chuẩn `MAJOR.MINOR.PATCH`:
 - **MAJOR:** Thay đổi đột phá không tương thích ngược (ví dụ thay đổi toàn bộ kiến trúc CSDL SQLite mà không thể tự động migrate).
-- **MINOR:** Bổ sung tính năng mới trong phạm vi tương thích ngược (ví dụ bổ sung nguồn lấy số dư mới, thêm chức năng xuất file CSV).
+- **MINOR:** Bổ sung tính năng mới trong phạm vi tương thích ngược (ví dụ mở rộng trường hiển thị hoặc bổ sung thao tác quản lý không phá vỡ tương thích).
 - **PATCH:** Sửa lỗi nhỏ, cải thiện hiệu năng, cập nhật bản vá bảo mật.
 
 ### 6.3. Quy ước Commit chuẩn (Conventional Commits 1.0.0)

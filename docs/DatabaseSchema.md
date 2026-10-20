@@ -1,11 +1,11 @@
 # ĐẶC TẢ THIẾT KẾ CƠ SỞ DỮ LIỆU (DATABASE SCHEMA SPECIFICATION)
 
 ## Dự án: Xbox Account Manager (Windows Desktop)
-**Tài liệu tham chiếu chuẩn kỹ thuật (Architecture Reference Baseline)**  
-*Phiên bản:* 1.0.0  
-*Trạng thái:* Phê duyệt kiến trúc (Architecture Approved)  
-*Hệ quản trị CSDL:* SQLite 3 (WAL Mode)  
-*Mục tiêu tải:* Quản lý tối ưu 1.000 - 5.000 tài khoản cục bộ  
+**Tài liệu tham chiếu chuẩn kỹ thuật (Architecture Reference Baseline)**
+*Phiên bản:* 1.0.0
+*Trạng thái:* Phê duyệt kiến trúc (Architecture Approved)
+*Hệ quản trị CSDL:* SQLite 3 (WAL Mode)
+*Mục tiêu tải MVP:* Tối đa 1.000 tài khoản cục bộ
 
 ---
 
@@ -20,29 +20,11 @@ Xbox Account Manager là ứng dụng desktop chạy hoàn toàn cục bộ (loc
 
 ---
 
-## 2. PHÂN TÍCH ĐÁNH ĐỔI KIẾN TRÚC (ARCHITECTURAL TRADE-OFF ANALYSIS)
+## 2. QUYẾT ĐỊNH MÔ HÌNH DỮ LIỆU
 
-### 2.1. Đánh đổi: Bảng `BalanceSnapshot` độc lập vs. Gộp số dư vào bảng `accounts`
+Schema MVP gồm đúng ba bảng: `accounts`, `sync_batches` và `sync_account_errors`. Các cột số dư mới nhất (`balance_amount`, `balance_currency`, `balance_updated_at`, `balance_source`) nằm trực tiếp trong `accounts`; mỗi lần đồng bộ cập nhật một dòng tài khoản. `sync_batches` lưu tổng kết từng phiên, còn `sync_account_errors` chỉ lưu chi tiết lỗi theo tài khoản. Thành công được thể hiện bằng số đếm của batch và trạng thái/số dư hiện tại trong `accounts`.
 
-Trong các bản phác thảo ban đầu (TechSpec v0.2), mô hình đề xuất tách bảng `BalanceSnapshot` riêng biệt và giữ quan hệ 1-1 hoặc 1-N với `Account`. Tuy nhiên, khi phân tích dưới góc độ Software Architect cho phạm vi MVP:
-
-| Tiêu chí | Mô hình cũ (Tách bảng `BalanceSnapshot`) | Mô hình tối ưu đề xuất (Gộp trực tiếp vào `accounts`) | Lập luận kiến trúc & Quyết định |
-| :--- | :--- | :--- | :--- |
-| **Write IOPS khi Sync** | **2 lần ghi:** 1 Update `accounts` (thời gian sync) + 1 Insert/Update `BalanceSnapshot`. | **1 lần ghi duy nhất:** 1 Update in-place trên 1 row của bảng `accounts`. | **Chọn Gộp:** Giảm 50% write amplification trong vòng lặp sync 1.000 accounts. Tiết kiệm chu kỳ đĩa (disk cycle) và giảm khóa transaction. |
-| **Kích thước CSDL (DB Bloat)** | Phình nhanh theo thời gian nếu ghi snapshot mỗi lần sync; đòi hỏi cơ chế cron/job dọn dẹp (pruning). | Dung lượng cố định (fixed row size), không tăng dung lượng theo số lần sync. | **Chọn Gộp:** Phù hợp hoàn hảo với phạm vi MVP (chỉ yêu cầu hiển thị số dư mới nhất hợp lệ). |
-| **Độ phức tạp truy vấn UI** | Cần `LEFT JOIN` giữa `accounts` và `BalanceSnapshot` mỗi khi render danh sách lên `QTableView`. | `SELECT * FROM accounts`: Truy vấn bảng đơn, scan tuần tự hoặc index scan cực nhanh (< 5ms cho 1.000 dòng). | **Chọn Gộp:** Tối ưu hóa thời gian tải ban đầu (Startup time ≤ 1.5s, vượt chỉ tiêu NFR-01 ≤ 3s). |
-| **Khả năng mở rộng (Future Extensibility)** | Đã tách sẵn cấu trúc. | Sẵn sàng mở rộng qua bảng `account_balance_history` khi khách hàng yêu cầu Audit Log biến động tài chính (Post-MVP). | **Chiến lược:** Bổ sung bảng lịch sử riêng khi có yêu cầu nghiệp vụ chuyên sâu, không làm cồng kềnh MVP. |
-
-### 2.2. Đánh đổi: Ghi Log từng Account vs. Mô hình Master-Detail (Error-Only)
-
-Khi người dùng kích hoạt "Đồng bộ tất cả 1.000 tài khoản":
-- **Mô hình cũ (Ghi log từng account):** Sinh ra 1.000 records trong bảng `SyncLog`. Nếu người dùng đồng bộ 10 lần/ngày, sau 1 tháng bảng log sẽ có **300.000 dòng**, gây chậm truy vấn và phân mảnh SQLite pages.
-- **Mô hình Master-Detail đề xuất:**
-  - Bảng `sync_batches` (Master): Ghi **đúng 1 bản ghi** đại diện cho phiên đồng bộ (chứa metadata: tổng số, số thành công, số thất bại, thời gian hoàn thành).
-  - Bảng `sync_account_errors` (Detail): **Chỉ ghi các tài khoản gặp lỗi** (thất bại xác thực, timeout mạng, HTTP 429/500, lỗi cấu trúc dữ liệu). Các tài khoản thành công được phản ánh trực tiếp vào trạng thái và số dư trong bảng `accounts`.
-  - **Kết quả:** Giảm hơn 95% - 99% số dòng log được ghi; lưu vết chính xác ngữ cảnh lỗi (kèm `raw_response_snippet` đã che dữ liệu nhạy cảm) để kỹ sư debug hoặc hiển thị trên giao diện người dùng.
-
----
+Thiết kế này phù hợp yêu cầu MVP chỉ cần số dư gần nhất, truy vấn danh sách không cần join và lịch sử lỗi có thể dọn theo batch. Cấu trúc schema không bao gồm bảng cấu hình riêng; thiết lập giao diện/runtime thuộc cấu hình ứng dụng. Lưu lịch sử biến động số dư nằm ngoài MVP và cần quyết định schema riêng khi có yêu cầu sản phẩm.
 
 ## 3. CẤU HÌNH RUNTIME SQLITE CHUẨN (SQLITE PRAGMAS CONFIGURATION)
 
@@ -69,7 +51,7 @@ PRAGMA busy_timeout = 5000;
 
 -- 5. Cấu hình bộ nhớ đệm trang (Cache Size):
 -- Đặt giá trị âm -64000 tương đương 64 MB RAM cache (mỗi page 1024 bytes).
--- Bộ nhớ này đủ để nạp toàn bộ working set 1.000 - 5.000 accounts vào thẳng RAM, truy vấn tức thì.
+-- Bộ nhớ này đủ để nạp toàn bộ working set tối đa 1.000 accounts MVP vào thẳng RAM, truy vấn tức thì.
 PRAGMA cache_size = -64000;
 
 -- 6. Lưu trữ bảng tạm và index tạm thời trong RAM:
@@ -97,7 +79,7 @@ PRAGMA encoding = 'UTF-8';
 |     balance_amount         REAL NULL (NULL = No Data, strictly never auto-zero)  |
 |     balance_currency       TEXT NULL (ISO-4217: USD, VND, EUR, etc.)              |
 |     balance_updated_at     TEXT NULL (ISO-8601 UTC)                               |
-|     balance_source         TEXT NULL ('OFFICIAL_API','WEBVIEW_DOM','MANUAL_CSV')  |
+|     balance_source         TEXT NULL ('REVERSE_MS_LOGIN_INTERNAL_API')  |
 |     last_sync_status       TEXT NOT NULL ('IDLE','SYNCING','SUCCESS','FAILED')    |
 |     created_at             TEXT NOT NULL (ISO-8601 UTC)                           |
 |     updated_at             TEXT NOT NULL (ISO-8601 UTC)                           |
@@ -137,13 +119,6 @@ PRAGMA encoding = 'UTF-8';
 |     created_at             TEXT NOT NULL (ISO-8601 UTC)                           |
 +-----------------------------------------------------------------------------------+
 
-+-----------------------------------------------------------------------------------+
-|                                   APP_SETTINGS                                    |
-+-----------------------------------------------------------------------------------+
-| PK  key                    TEXT NOT NULL                                          |
-|     value                  TEXT NOT NULL                                          |
-|     updated_at             TEXT NOT NULL (ISO-8601 UTC)                           |
-+-----------------------------------------------------------------------------------+
 ```
 
 ---
@@ -166,7 +141,7 @@ Bảng trung tâm lưu trữ thông tin nhận dạng, cấu hình, dữ liệu 
 | `balance_amount` | `REAL` | `NULL` | Số dư tài khoản hợp lệ gần nhất. Giá trị `NULL` đại diện cho "Chưa có dữ liệu" (NoData). Tuyệt đối **không tự suy diễn thành 0.00**. |
 | `balance_currency` | `TEXT` | `NULL CHECK (balance_currency IS NULL OR length(balance_currency) = 3)` | Mã tiền tệ chuẩn ISO-4217 gồm 3 ký tự (ví dụ: `USD`, `VND`, `EUR`, `BRL`). |
 | `balance_updated_at` | `TEXT` | `NULL` | Thời điểm UTC lấy số dư thành công gần nhất theo định dạng ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`). Dùng để tính toán trạng thái `Fresh` (< 24h) hoặc `Stale` (≥ 24h). |
-| `balance_source` | `TEXT` | `NULL CHECK (balance_source IS NULL OR balance_source IN ('OFFICIAL_API', 'WEBVIEW_DOM', 'MANUAL_CSV'))` | Phương thức trích xuất số dư: <br>- `OFFICIAL_API`: Qua endpoint Microsoft OAuth/MSAL.<br>- `WEBVIEW_DOM`: Qua trình duyệt nhúng WebView2.<br>- `MANUAL_CSV`: Người dùng nhập thủ công. |
+| `balance_source` | `TEXT` | `NULL CHECK (balance_source IS NULL OR balance_source IN ('REVERSE_MS_LOGIN_INTERNAL_API'))` | Phương thức trích xuất số dư: <br>- `REVERSE_MS_LOGIN_INTERNAL_API`: Reverse Microsoft Login API để xác thực và Internal Microsoft/Xbox API để lấy số dư. |
 | `last_sync_status` | `TEXT` | `NOT NULL DEFAULT 'IDLE' CHECK (last_sync_status IN ('IDLE', 'SYNCING', 'SUCCESS', 'FAILED', 'CANCELLED'))` | Trạng thái đồng bộ gần nhất của riêng tài khoản đó. |
 | `created_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Dấu thời gian tạo bản ghi (UTC). |
 | `updated_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Dấu thời gian cập nhật bản ghi gần nhất (UTC). Tự động cập nhật qua Trigger. |
@@ -200,20 +175,9 @@ Chỉ ghi nhận khi một tài khoản gặp sự cố trong phiên đồng b�
 | `account_id` | `INTEGER` | `NOT NULL REFERENCES accounts(id) ON DELETE CASCADE` | Tham chiếu tới tài khoản bị lỗi. Nếu tài khoản bị xóa khỏi ứng dụng, log lỗi liên đới sẽ bị xóa sạch theo chính sách FR-06 / NFR-03. |
 | `error_code` | `TEXT` | `NOT NULL` | Mã lỗi chuẩn hóa phục vụ phân loại và hiển thị icon (ví dụ: `AUTH_EXPIRED`, `NETWORK_TIMEOUT`, `RATE_LIMITED_429`, `PARSE_FAILURE`, `CAPTCHA_CHALLENGE`). |
 | `error_message` | `TEXT` | `NOT NULL` | Thông điệp lỗi chi tiết thân thiện với người dùng (đã qua bộ lọc làm sạch, loại bỏ thông tin nhạy cảm). |
-| `raw_response_snippet` | `TEXT` | `NULL` | Trích đoạn phản hồi kỹ thuật từ Microsoft / WebView2 DOM (tối đa 500 ký tự) phục vụ việc điều tra lỗi phức tạp. **Bắt buộc áp dụng thuật toán Masking loại bỏ mọi access token, refresh token và cookies.** |
+| `raw_response_snippet` | `TEXT` | `NULL` | Trích đoạn phản hồi kỹ thuật từ Microsoft API response (tối đa 500 ký tự) phục vụ việc điều tra lỗi phức tạp. **Bắt buộc áp dụng thuật toán Masking loại bỏ mọi access token, refresh token và cookies.** |
 | `occurred_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Dấu thời gian phát sinh lỗi (UTC ISO-8601). |
 
-### 5.4. Bảng `app_settings` (Cấu hình ứng dụng cục bộ)
-
-Lưu các thiết lập của người dùng dưới dạng Key-Value (ví dụ: ngưỡng tính toán dữ liệu mới `freshness_threshold_hours`, giới hạn luồng đồng thời `concurrency_limit`, thư mục backup).
-
-| Tên cột | Kiểu SQLite | Ràng buộc (Constraints) | Ý nghĩa |
-| :--- | :--- | :--- | :--- |
-| `key` | `TEXT` | `PRIMARY KEY` | Tên khóa cấu hình (ví dụ: `app.freshness_hours`, `sync.concurrency`). |
-| `value` | `TEXT` | `NOT NULL` | Giá trị cấu hình (chuỗi hoặc JSON). |
-| `updated_at` | `TEXT` | `NOT NULL` | Thời điểm cập nhật giá trị. |
-
----
 
 ## 6. MÃ NGUỒN DDL SQLITE HOÀN CHỈNH (COMPLETE SQLITE DDL SPECIFICATION)
 
@@ -257,7 +221,7 @@ CREATE TABLE IF NOT EXISTS accounts (
         balance_currency IS NULL OR length(balance_currency) = 3
     ),
     CONSTRAINT chk_accounts_balance_source CHECK (
-        balance_source IS NULL OR balance_source IN ('OFFICIAL_API', 'WEBVIEW_DOM', 'MANUAL_CSV')
+        balance_source IS NULL OR balance_source IN ('REVERSE_MS_LOGIN_INTERNAL_API')
     ),
     CONSTRAINT chk_accounts_sync_status CHECK (
         last_sync_status IN ('IDLE', 'SYNCING', 'SUCCESS', 'FAILED', 'CANCELLED')
@@ -269,7 +233,7 @@ CREATE TRIGGER IF NOT EXISTS trg_accounts_updated_at
 AFTER UPDATE ON accounts
 FOR EACH ROW
 BEGIN
-    UPDATE accounts 
+    UPDATE accounts
     SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
     WHERE id = OLD.id;
 END;
@@ -313,60 +277,41 @@ CREATE TABLE IF NOT EXISTS sync_account_errors (
     raw_response_snippet    TEXT NULL,
     occurred_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 
-    CONSTRAINT fk_errors_batch_id FOREIGN KEY (batch_id) 
+    CONSTRAINT fk_errors_batch_id FOREIGN KEY (batch_id)
         REFERENCES sync_batches(id) ON DELETE CASCADE,
-    CONSTRAINT fk_errors_account_id FOREIGN KEY (account_id) 
+    CONSTRAINT fk_errors_account_id FOREIGN KEY (account_id)
         REFERENCES accounts(id) ON DELETE CASCADE
 );
 
 -- ----------------------------------------------------------------------------
--- 4. BẢNG: app_settings
--- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS app_settings (
-    key                     TEXT PRIMARY KEY,
-    value                   TEXT NOT NULL,
-    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-
--- Giá trị cấu hình mặc định ban đầu
-INSERT OR IGNORE INTO app_settings (key, value) VALUES
-    ('freshness_threshold_hours', '24'),
-    ('sync_concurrency_limit', '3'),
-    ('sync_request_delay_ms', '1000'),
-    ('db_schema_version', '1.0.0');
-
--- ----------------------------------------------------------------------------
--- 5. HỆ THỐNG CHỈ MỤC TỐI ƯU HÓA HIỆU NĂNG (INDEXES)
+-- 4. HỆ THỐNG CHỈ MỤC TỐI ƯU HÓA HIỆU NĂNG (INDEXES)
 -- ----------------------------------------------------------------------------
 
--- A. Tìm kiếm định danh tức thì (O(1) lookups)
-CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_identifier 
-ON accounts(identifier);
-
+-- Định danh đã được lập chỉ mục bởi ràng buộc UNIQUE của bảng accounts.
 -- B. Tối ưu bộ lọc trạng thái xác thực và trạng thái đồng bộ trên giao diện chính
-CREATE INDEX IF NOT EXISTS idx_accounts_auth_state 
+CREATE INDEX IF NOT EXISTS idx_accounts_auth_state
 ON accounts(auth_state);
 
-CREATE INDEX IF NOT EXISTS idx_accounts_last_sync_status 
+CREATE INDEX IF NOT EXISTS idx_accounts_last_sync_status
 ON accounts(last_sync_status);
 
 -- C. Tối ưu logic tính toán trạng thái Mới/Cũ (Freshness: so sánh mốc thời gian UTC)
-CREATE INDEX IF NOT EXISTS idx_accounts_balance_updated_at 
+CREATE INDEX IF NOT EXISTS idx_accounts_balance_updated_at
 ON accounts(balance_updated_at);
 
 -- D. Tối ưu tính năng tìm kiếm theo thẻ nhóm (Tags)
-CREATE INDEX IF NOT EXISTS idx_accounts_tags 
+CREATE INDEX IF NOT EXISTS idx_accounts_tags
 ON accounts(tags) WHERE tags IS NOT NULL;
 
 -- E. Tối ưu truy vấn lịch sử phiên đồng bộ (Sắp xếp theo thời gian mới nhất trước)
-CREATE INDEX IF NOT EXISTS idx_sync_batches_started_at 
+CREATE INDEX IF NOT EXISTS idx_sync_batches_started_at
 ON sync_batches(started_at DESC);
 
 -- F. Tối ưu truy vấn lấy danh sách lỗi theo phiên và theo tài khoản
-CREATE INDEX IF NOT EXISTS idx_sync_account_errors_batch_account 
+CREATE INDEX IF NOT EXISTS idx_sync_account_errors_batch_account
 ON sync_account_errors(batch_id, account_id);
 
-CREATE INDEX IF NOT EXISTS idx_sync_account_errors_code 
+CREATE INDEX IF NOT EXISTS idx_sync_account_errors_code
 ON sync_account_errors(error_code);
 ```
 
@@ -404,30 +349,9 @@ Dữ liệu lưu trữ trong SQLite được tầng ViewModel của ứng dụng
 
 ---
 
-## 9. CHIẾN LƯỢC MỞ RỘNG TƯƠNG LAI (POST-MVP EXPANSION STRATEGY)
+## 9. MỞ RỘNG NGOÀI MVP
 
-Nếu giai đoạn hậu MVP (Post-MVP) khách hàng yêu cầu tính năng **"Theo dõi lịch sử biến động số dư và biểu đồ tài chính" (Balance Audit Trail & Charting)**, hệ thống sẽ được mở rộng liền mạch mà không làm phá vỡ cấu trúc hiện tại theo phương án sau:
-
-```sql
--- Bổ sung bảng lịch sử biến động (Chỉ tạo khi nâng cấp Post-MVP)
-CREATE TABLE IF NOT EXISTS account_balance_history (
-    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    account_id          INTEGER NOT NULL,
-    amount              REAL NOT NULL,
-    currency            TEXT NOT NULL,
-    source              TEXT NOT NULL,
-    recorded_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    difference_amount   REAL NULL, -- Độ chênh lệch so với lần ghi nhận trước đó
-
-    CONSTRAINT fk_balance_history_account FOREIGN KEY (account_id)
-        REFERENCES accounts(id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_balance_history_account_date 
-ON account_balance_history(account_id, recorded_at DESC);
-```
-
-*Cơ chế kích hoạt:* Khi mở rộng, một Database Trigger hoặc hàm trong Service Layer sẽ kiểm tra: nếu `balance_amount` của tài khoản thay đổi so với giá trị cũ, hệ thống sẽ tự động ghi 1 dòng vào `account_balance_history`. Nhờ đó, bảng `accounts` vẫn giữ vai trò cung cấp snapshot tức thời cho UI mà không cần sửa đổi giao diện hiện có.
+Lịch sử biến động số dư và biểu đồ nằm ngoài schema MVP. Nếu được đưa vào roadmap, cần cập nhật PRD, đánh giá tác động migration và thiết kế schema trong một thay đổi riêng trước khi triển khai.
 
 ---
 
@@ -457,7 +381,7 @@ Khi người dùng chọn tính năng "Xuất dữ liệu dự phòng" để chu
 Để giữ kích thước file luôn gọn nhẹ qua nhiều năm:
 - Định kỳ vào ngày đầu tiên của mỗi tháng, hệ thống tự động xóa các bản ghi trong `sync_batches` cũ hơn 60 ngày:
   ```sql
-  DELETE FROM sync_batches 
+  DELETE FROM sync_batches
   WHERE started_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 days');
   ```
 - Do có ràng buộc `ON DELETE CASCADE`, toàn bộ các bản ghi chi tiết lỗi trong `sync_account_errors` liên quan sẽ tự động được giải phóng mà không để lại dữ liệu mồ côi.

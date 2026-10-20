@@ -12,7 +12,9 @@
 | Loại sản phẩm                    | Công cụ quản lý tài khoản cá nhân                             |
 | Ngày cập nhật                    | 16/10/2026                                                    |
 
-**Quy ước đọc tài liệu:** Các mục 1–8 giữ nguyên nội dung của bản nháp 1.0 (có bổ sung chỉ số đo lường được ở mục 4). Các mục 9–19 của nguồn là phần bổ sung mới nhằm hoàn thiện tài liệu: khả thi kỹ thuật, kiến trúc, dữ liệu, giao diện, kiểm thử, lộ trình, rủi ro, câu hỏi mở và thuật ngữ. Nội dung kỹ thuật chi tiết tương ứng được trình bày tại [TechSpec.md](TechSpec.md); các tham chiếu tới mục nguồn được ghi kèm để truy vết.
+**Quy ước đọc tài liệu:** PRD định nghĩa nghiệp vụ, yêu cầu, scope, luồng người dùng, tiêu chí nghiệm thu, UI và roadmap. Nguyên tắc triển khai thuộc [TechSpec.md](TechSpec.md), kiến trúc thuộc [Architecture.md](Architecture.md), schema thuộc [DatabaseSchema.md](DatabaseSchema.md).
+
+**Nguồn số dư MVP:** Reverse Microsoft Login API cho xác thực, tiếp theo Internal Microsoft/Xbox API lấy số dư; chỉ bật tích hợp sau khi qua cổng xác minh khả thi và quyền sử dụng tại [TechSpec.md](TechSpec.md). Dữ liệu số dư mới nhất được lưu hợp nhất trong `accounts`; lịch sử batch và lỗi thuộc `sync_batches` và `sync_account_errors` theo [DatabaseSchema.md](DatabaseSchema.md).
 
 ### Lịch sử thay đổi
 
@@ -156,7 +158,7 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 1. Người dùng mở danh sách tài khoản.
 2. Chọn một tài khoản hoặc yêu cầu đồng bộ nhiều tài khoản.
 3. Ứng dụng kiểm tra trạng thái xác thực và điều kiện truy xuất dữ liệu.
-4. Ứng dụng lấy dữ liệu từ nguồn được hỗ trợ.
+4. Ứng dụng thực hiện Reverse Microsoft Login để xác thực, sau đó gọi Internal Microsoft/Xbox API lấy dữ liệu số dư đã được phê duyệt.
 5. Dữ liệu hợp lệ được cập nhật và lưu lại.
 6. Giao diện hiển thị kết quả, thời điểm cập nhật và lỗi nếu có.
 
@@ -231,7 +233,7 @@ MVP được xem là đáp ứng yêu cầu khi:
 
 ## 9. Quy tắc nghiệp vụ & Trạng thái đồng bộ
 
-Nội dung này tương ứng mục 12 trong nguồn; thiết kế kỹ thuật chi tiết và cách suy ra trạng thái được tham chiếu tại mục 4 của [TechSpec.md](TechSpec.md).
+Thiết kế kỹ thuật chi tiết và cách suy ra trạng thái được tham chiếu tại mục 6 của [TechSpec.md](TechSpec.md).
 
 ### 9.1. Trạng thái đồng bộ
 
@@ -258,7 +260,7 @@ Nội dung này tương ứng mục 13 trong nguồn.
 
 ### 10.1. Màn hình chính
 
-- Thanh công cụ: Thêm tài khoản · Đồng bộ đã chọn · Đồng bộ tất cả · Thử lại các tài khoản lỗi · Hủy · Xuất CSV (tùy chọn).
+- Thanh công cụ: Thêm tài khoản · Đồng bộ đã chọn · Đồng bộ tất cả · Thử lại các tài khoản lỗi · Hủy.
 - Ô tìm kiếm + bộ lọc trạng thái (Tất cả / Mới / Cũ / Lỗi / Cần đăng nhập lại / Chưa có dữ liệu).
 - Bảng danh sách (ảo hóa dòng): ô chọn, Tài khoản, Tên hiển thị, Số dư, Tiền tệ, Trạng thái, Cập nhật lần cuối, Ghi chú, Thao tác.
 - Thanh trạng thái dưới cùng: tổng số tài khoản · thành công/thất bại/chưa xử lý của lần đồng bộ gần nhất · tiến trình.
@@ -267,7 +269,7 @@ Nội dung này tương ứng mục 13 trong nguồn.
 
 | Hộp thoại            | Nội dung và hành vi                                                                                      |
 | -------------------- | -------------------------------------------------------------------------------------------------------- |
-| Thêm / sửa tài khoản | Identifier, tên hiển thị, ghi chú, nhóm. Nút “Xác thực” mở WebView2/MSAL. Báo lỗi trùng ngay tại trường. |
+| Thêm / sửa tài khoản | Identifier, tên hiển thị, ghi chú, nhóm. Nút “Xác thực” bắt đầu luồng Reverse Microsoft Login đã qua cổng xác minh. Báo lỗi trùng ngay tại trường. |
 | Chi tiết tài khoản   | Thông tin cơ bản, số dư, trạng thái, lịch sử vài lần đồng bộ gần nhất, nút Xác thực lại / Đồng bộ / Xóa. |
 | Tiến trình đồng bộ   | Thanh tiến trình, đếm thành công/thất bại/chưa xử lý, danh sách lỗi, nút Hủy và Thử lại tài khoản lỗi.   |
 | Xác nhận xóa         | Nêu rõ dữ liệu sẽ bị xóa (kể cả thông tin xác thực cục bộ).                                              |
@@ -284,13 +286,13 @@ Nội dung này tương ứng mục 13 trong nguồn.
 
 ## 11. Lộ trình triển khai
 
-Ước tính cho 1 lập trình viên, cần điều chỉnh sau PoC. Chi tiết kỹ thuật nguồn dữ liệu xem [TechSpec.md, mục 1](TechSpec.md).
+Ước tính cho 1 lập trình viên, cần điều chỉnh sau PoC. Chi tiết nguồn dữ liệu xem [TechSpec.md, mục 3](TechSpec.md).
 
 | Giai đoạn                        | Nội dung                                                                                                                                  | Thời lượng | Sản phẩm                            |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------------------- |
-| Giai đoạn 0: PoC khả thi         | Kiểm chứng nguồn số dư (mục 9 nguồn); Go/No-Go.                                                                                           | 1–2 tuần   | Báo cáo PoC, quyết định phương án.  |
-| Giai đoạn 1: Nền tảng            | Khung ứng dụng, SQLite, quản lý tài khoản (thêm/sửa/xóa/chống trùng), danh sách ảo hóa, tìm kiếm/lọc; bản chạy được với dữ liệu thủ công. | 2–3 tuần   | Bản chạy được với dữ liệu thủ công. |
-| Giai đoạn 2: Xác thực & đồng bộ  | Đồng bộ một/nhiều tài khoản. AuthService, IBalanceProvider thật, hàng đợi đồng bộ, trạng thái, thử lại, hủy.                              | 3–4 tuần   | Bản đồng bộ một/nhiều tài khoản.    |
+| Giai đoạn 0: PoC khả thi         | Kiểm chứng Reverse Microsoft Login/Internal Microsoft/Xbox API theo [TechSpec.md](TechSpec.md), mục 3; Go/No-Go.                                                                                           | 1–2 tuần   | Báo cáo PoC, quyết định phương án.  |
+| Giai đoạn 1: Nền tảng            | Khung ứng dụng, SQLite, quản lý tài khoản (thêm/sửa/xóa/chống trùng), danh sách ảo hóa, tìm kiếm/lọc; bản chạy được với dữ liệu tài khoản chưa đồng bộ. | 2–3 tuần   | Bản chạy được với dữ liệu tài khoản chưa đồng bộ. |
+| Giai đoạn 2: Xác thực & đồng bộ  | Đồng bộ một/nhiều tài khoản. AuthService và adapter Reverse Microsoft Login/Internal API, hàng đợi đồng bộ, trạng thái, thử lại, hủy.                              | 3–4 tuần   | Bản đồng bộ một/nhiều tài khoản.    |
 | Giai đoạn 3: Hoàn thiện          | Log an toàn, xử lý lỗi, sao lưu, cài đặt, tối ưu hiệu năng 1.000 tài khoản.                                                               | 1–2 tuần   | Bản release candidate.              |
 | Giai đoạn 4: Kiểm thử & bàn giao | Chạy bộ test nghiệm thu, đóng gói .exe, tài liệu hướng dẫn.                                                                               | 1–2 tuần   | File .exe, hướng dẫn sử dụng.       |
 
@@ -300,8 +302,8 @@ Nội dung này tương ứng mục 13 trong nguồn.
 
 | Rủi ro                                                | Mức độ     | Biện pháp                                                                                    |
 | ----------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------- |
-| Không có nguồn hợp lệ để lấy số dư                    | Cao        | PoC sớm; Go/No-Go; phương án C dự phòng; giao diện độc lập nguồn dữ liệu.                    |
-| Microsoft đổi giao diện/API làm hỏng cách lấy dữ liệu | Cao        | Cô lập trong IBalanceProvider; có test cảnh báo sớm; cập nhật nhanh.                         |
+| Không có nguồn hợp lệ để lấy số dư                    | Cao        | PoC sớm cho Reverse Microsoft Login/Internal API; Go/No-Go trước khi bật tích hợp thật.                    |
+| Microsoft đổi giao diện/API làm hỏng cách lấy dữ liệu | Cao        | Cô lập trong adapter tích hợp; theo dõi lỗi hợp đồng API và cập nhật sau khi xác minh.                         |
 | Bị giới hạn tốc độ / yêu cầu xác minh bổ sung         | Trung bình | Giới hạn đồng thời, độ trễ giữa yêu cầu, không tự động hóa vượt kiểm tra; báo trạng thái rõ. |
 | Vi phạm điều khoản dịch vụ của Microsoft              | Cao        | Rà soát điều khoản; chỉ dùng tài khoản hợp pháp; người dùng tự xác thực; không né bảo vệ.    |
 | Rò rỉ token/dữ liệu cục bộ                            | Cao        | DPAPI, log lọc dữ liệu nhạy cảm, không telemetry, cân nhắc mã hóa DB.                        |
@@ -319,7 +321,7 @@ Nội dung này tương ứng mục 13 trong nguồn.
 7. Sao lưu dữ liệu: có cần sao lưu/khôi phục, xuất CSV/Excel không?
 8. Ngưỡng dữ liệu “cũ”: 24 giờ có phù hợp không?
 9. Ngôn ngữ giao diện: chỉ tiếng Việt hay thêm tiếng Anh?
-10. Chính sách xóa: đồng ý xóa toàn bộ dữ liệu và thông tin xác thực khi xóa tài khoản (mục 14.4 nguồn, xem [TechSpec.md, mục 5.4](TechSpec.md))?
+10. Chính sách xóa: đồng ý xóa toàn bộ dữ liệu và thông tin xác thực khi xóa tài khoản (xem chính sách xóa tại [TechSpec.md](TechSpec.md))?
 
 ## 14. Thuật ngữ
 
@@ -327,8 +329,6 @@ Nội dung này tương ứng mục 13 trong nguồn.
 | ---------- | -------------------------------------------------------------------------------------- |
 | MVP        | Minimum Viable Product – phiên bản tối thiểu đủ dùng đầu tiên.                         |
 | PoC        | Proof of Concept – thử nghiệm chứng minh tính khả thi.                                 |
-| MSAL       | Microsoft Authentication Library – thư viện xác thực chính thức của Microsoft.         |
-| WebView2   | Thành phần trình duyệt (Edge) nhúng trong ứng dụng Windows.                            |
 | DPAPI      | Data Protection API của Windows – mã hóa dữ liệu gắn với người dùng Windows.           |
 | MFA        | Xác thực đa yếu tố.                                                                    |
 | SQLite WAL | Chế độ ghi nhật ký giúp cơ sở dữ liệu an toàn khi tắt đột ngột.                        |
