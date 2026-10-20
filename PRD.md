@@ -4,25 +4,22 @@
 
 Ứng dụng Windows Desktop quản lý tập trung nhiều tài khoản Xbox/Microsoft
 
-| Hạng mục | Thông tin |
-|---|---|
-| Phiên bản theo nội dung tài liệu | 0.2 |
-| Tên file nguồn | `PRD_Xbox_Account_Manager_v1.1.docx` |
-| Trạng thái | Draft – chờ xác nhận các câu hỏi mở (mục 13 của tài liệu này, tương ứng mục 18 nguồn) |
-| Nền tảng | Windows Desktop (Windows 10 22H2 / Windows 11 – đề xuất) |
-| Loại sản phẩm | Công cụ quản lý tài khoản cá nhân |
-| Ngày cập nhật | 16/10/2026 |
-
-> **Audit note — version:** Tên file DOCX có `v1.1`, trong khi metadata và lịch sử thay đổi bên trong ghi phiên bản `0.2`; phần quy ước cũng cho biết mục 1–8 kế thừa bản nháp 1.0. Bản Markdown này giữ `0.2` là phiên bản nội dung được ghi trong tài liệu, giữ nguyên tên file nguồn, và không tự suy đoán rằng nội dung là phiên bản 1.1.
+| Hạng mục                         | Thông tin                                                     |
+| -------------------------------- | ------------------------------------------------------------- |
+| Phiên bản theo nội dung tài liệu | 0.2                                                           |
+| Trạng thái                       | Draft – chờ xác nhận các câu hỏi mở (mục 13 của tài liệu này) |
+| Nền tảng                         | Windows Desktop (Windows 10 22H2 / Windows 11 – đề xuất)      |
+| Loại sản phẩm                    | Công cụ quản lý tài khoản cá nhân                             |
+| Ngày cập nhật                    | 16/10/2026                                                    |
 
 **Quy ước đọc tài liệu:** Các mục 1–8 giữ nguyên nội dung của bản nháp 1.0 (có bổ sung chỉ số đo lường được ở mục 4). Các mục 9–19 của nguồn là phần bổ sung mới nhằm hoàn thiện tài liệu: khả thi kỹ thuật, kiến trúc, dữ liệu, giao diện, kiểm thử, lộ trình, rủi ro, câu hỏi mở và thuật ngữ. Nội dung kỹ thuật chi tiết tương ứng được trình bày tại [TechSpec.md](TechSpec.md); các tham chiếu tới mục nguồn được ghi kèm để truy vết.
 
 ### Lịch sử thay đổi
 
-| Phiên bản | Ngày | Mô tả |
-|---|---|---|
-| 0.1 | — | Bản nháp ban đầu: tổng quan, user story, yêu cầu chức năng/phi chức năng, phạm vi MVP, tiêu chí nghiệm thu. |
-| 0.2 | 16/10/2026 | Bổ sung: đánh giá khả thi nguồn số dư, kiến trúc, mô hình dữ liệu, quy tắc trạng thái, đặc tả giao diện, bảo mật, kế hoạch kiểm thử, lộ trình, rủi ro, câu hỏi mở, thuật ngữ. |
+| Phiên bản | Ngày       | Mô tả                                                                                                                                                                         |
+| --------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0.1       | —          | Bản nháp ban đầu: tổng quan, user story, yêu cầu chức năng/phi chức năng, phạm vi MVP, tiêu chí nghiệm thu.                                                                   |
+| 0.2       | 16/10/2026 | Bổ sung: đánh giá khả thi nguồn số dư, kiến trúc, mô hình dữ liệu, quy tắc trạng thái, đặc tả giao diện, bảo mật, kế hoạch kiểm thử, lộ trình, rủi ro, câu hỏi mở, thuật ngữ. |
 
 ## 1. Product Overview
 
@@ -66,17 +63,17 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 
 ## 2. User Stories
 
-| ID | User Story | Ưu tiên |
-|---|---|---|
-| US-01 | Là người dùng, tôi muốn thêm tài khoản vào danh sách để quản lý tập trung. | Must |
-| US-02 | Là người dùng, tôi muốn xem danh sách tài khoản và số dư để nhanh chóng đối chiếu. | Must |
-| US-03 | Là người dùng, tôi muốn chủ động đồng bộ số dư để cập nhật dữ liệu khi cần. | Must |
-| US-04 | Là người dùng, tôi muốn đăng nhập hoặc xác thực lại tài khoản thủ công khi cần. | Must |
-| US-05 | Là người dùng, tôi muốn xem chi tiết và cập nhật thông tin cơ bản tài khoản. | Must |
-| US-06 | Là người dùng, tôi muốn xóa tài khoản khỏi danh sách quản lý. | Must |
-| US-07 | Là người dùng, tôi muốn biết tài khoản nào đồng bộ thất bại và lý do để xử lý. | Must |
-| US-08 | Là người dùng, tôi muốn tìm kiếm hoặc lọc tài khoản để quản lý danh sách lớn. | Should |
-| US-09 | Là người dùng, tôi muốn ứng dụng ghi nhớ danh sách tài khoản sau khi đóng và mở lại. | Must |
+| ID    | User Story                                                                           | Ưu tiên |
+| ----- | ------------------------------------------------------------------------------------ | ------- |
+| US-01 | Là người dùng, tôi muốn thêm tài khoản vào danh sách để quản lý tập trung.           | Must    |
+| US-02 | Là người dùng, tôi muốn xem danh sách tài khoản và số dư để nhanh chóng đối chiếu.   | Must    |
+| US-03 | Là người dùng, tôi muốn chủ động đồng bộ số dư để cập nhật dữ liệu khi cần.          | Must    |
+| US-04 | Là người dùng, tôi muốn đăng nhập hoặc xác thực lại tài khoản thủ công khi cần.      | Must    |
+| US-05 | Là người dùng, tôi muốn xem chi tiết và cập nhật thông tin cơ bản tài khoản.         | Must    |
+| US-06 | Là người dùng, tôi muốn xóa tài khoản khỏi danh sách quản lý.                        | Must    |
+| US-07 | Là người dùng, tôi muốn biết tài khoản nào đồng bộ thất bại và lý do để xử lý.       | Must    |
+| US-08 | Là người dùng, tôi muốn tìm kiếm hoặc lọc tài khoản để quản lý danh sách lớn.        | Should  |
+| US-09 | Là người dùng, tôi muốn ứng dụng ghi nhớ danh sách tài khoản sau khi đóng và mở lại. | Must    |
 
 ## 3. Functional Requirements
 
@@ -135,13 +132,13 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 
 ## 4. Non-Functional Requirements
 
-| ID | Yêu cầu | Chỉ tiêu đề xuất |
-|---|---|---|
-| NFR-01 | Performance: Hỗ trợ danh sách tối đa 1.000 tài khoản. Thao tác xem danh sách, tìm kiếm và lọc phản hồi tốt. Đồng bộ không làm treo giao diện chính. | Khởi động ≤ 3 giây với 1.000 tài khoản. Tìm kiếm/lọc ≤ 300 ms. Giao diện luôn phản hồi (không freeze > 200 ms) khi đang đồng bộ. |
-| NFR-02 | Security: Bảo vệ thông tin xác thực và dữ liệu nhạy cảm lưu cục bộ. Không lưu bí mật dạng văn bản thuần. Không gửi dữ liệu tới bên thứ ba ngoài luồng được phê duyệt. Không vượt qua cơ chế xác thực/giới hạn truy cập của Microsoft. | Token/credential mã hóa bằng Windows DPAPI. Không có telemetry mặc định. Log không chứa token/mật khẩu (kiểm tra bằng test). |
-| NFR-03 | Reliability: Lỗi đồng bộ của một tài khoản không làm mất dữ liệu của tài khoản khác. Dữ liệu được giữ nguyên khi đóng ứng dụng bình thường hoặc khi mạng lỗi. Trạng thái lỗi thể hiện rõ. | Ghi dữ liệu theo transaction. Tắt ứng dụng đột ngột không làm hỏng cơ sở dữ liệu (SQLite WAL). |
-| NFR-04 | Usability: Giao diện dễ hiểu, tập trung vào danh sách và số dư. Thao tác thêm, xóa, xác thực, đồng bộ dễ tìm. Có phản hồi trực quan khi đang chạy/hoàn tất. | Người dùng mới hoàn thành “thêm tài khoản → đồng bộ” trong ≤ 3 phút không cần hướng dẫn. |
-| NFR-05 | Compatibility: Chạy trên phiên bản Windows được thống nhất. Bàn giao .exe và các thành phần phụ thuộc cần thiết. | Windows 10 22H2 trở lên, 64-bit. Bản self-contained hoặc kèm installer cài runtime. |
+| ID     | Yêu cầu                                                                                                                                                                                                                               | Chỉ tiêu đề xuất                                                                                                                 |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| NFR-01 | Performance: Hỗ trợ danh sách tối đa 1.000 tài khoản. Thao tác xem danh sách, tìm kiếm và lọc phản hồi tốt. Đồng bộ không làm treo giao diện chính.                                                                                   | Khởi động ≤ 3 giây với 1.000 tài khoản. Tìm kiếm/lọc ≤ 300 ms. Giao diện luôn phản hồi (không freeze > 200 ms) khi đang đồng bộ. |
+| NFR-02 | Security: Bảo vệ thông tin xác thực và dữ liệu nhạy cảm lưu cục bộ. Không lưu bí mật dạng văn bản thuần. Không gửi dữ liệu tới bên thứ ba ngoài luồng được phê duyệt. Không vượt qua cơ chế xác thực/giới hạn truy cập của Microsoft. | Token/credential mã hóa bằng Windows DPAPI. Không có telemetry mặc định. Log không chứa token/mật khẩu (kiểm tra bằng test).     |
+| NFR-03 | Reliability: Lỗi đồng bộ của một tài khoản không làm mất dữ liệu của tài khoản khác. Dữ liệu được giữ nguyên khi đóng ứng dụng bình thường hoặc khi mạng lỗi. Trạng thái lỗi thể hiện rõ.                                             | Ghi dữ liệu theo transaction. Tắt ứng dụng đột ngột không làm hỏng cơ sở dữ liệu (SQLite WAL).                                   |
+| NFR-04 | Usability: Giao diện dễ hiểu, tập trung vào danh sách và số dư. Thao tác thêm, xóa, xác thực, đồng bộ dễ tìm. Có phản hồi trực quan khi đang chạy/hoàn tất.                                                                           | Người dùng mới hoàn thành “thêm tài khoản → đồng bộ” trong ≤ 3 phút không cần hướng dẫn.                                         |
+| NFR-05 | Compatibility: Chạy trên phiên bản Windows được thống nhất. Bàn giao .exe và các thành phần phụ thuộc cần thiết.                                                                                                                      | Windows 10 22H2 trở lên, 64-bit. Bản self-contained hoặc kèm installer cài runtime.                                              |
 
 ## 5. User Flow
 
@@ -238,14 +235,14 @@ Nội dung này tương ứng mục 12 trong nguồn; thiết kế kỹ thuật 
 
 ### 9.1. Trạng thái đồng bộ
 
-| Trạng thái | Điều kiện | Hiển thị đề xuất |
-|---|---|---|
-| Chưa có dữ liệu (NoData) | Chưa từng lấy số dư thành công. | Dấu “—”, nhãn xám. |
-| Đang đồng bộ (Syncing) | Tác vụ đồng bộ đang chạy. | Biểu tượng xoay, thanh tiến trình. |
-| Mới (Fresh) | Lần thành công gần nhất trong ngưỡng “mới”. | Số dư + nhãn xanh. |
-| Cũ (Stale) | Lần thành công gần nhất vượt ngưỡng “mới”, hoặc lần đồng bộ mới nhất thất bại nhưng còn số dư cũ. | Số dư mờ + nhãn vàng + thời điểm cập nhật. |
-| Cần đăng nhập lại (NeedsReauth) | Phiên xác thực hết hạn / bị từ chối. | Nhãn cam + nút “Xác thực lại”. |
-| Lỗi (Error) | Lỗi mạng, nguồn không khả dụng, hoặc phân tích dữ liệu thất bại. | Nhãn đỏ + lý do (tooltip/chi tiết). |
+| Trạng thái                      | Điều kiện                                                                                         | Hiển thị đề xuất                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Chưa có dữ liệu (NoData)        | Chưa từng lấy số dư thành công.                                                                   | Dấu “—”, nhãn xám.                         |
+| Đang đồng bộ (Syncing)          | Tác vụ đồng bộ đang chạy.                                                                         | Biểu tượng xoay, thanh tiến trình.         |
+| Mới (Fresh)                     | Lần thành công gần nhất trong ngưỡng “mới”.                                                       | Số dư + nhãn xanh.                         |
+| Cũ (Stale)                      | Lần thành công gần nhất vượt ngưỡng “mới”, hoặc lần đồng bộ mới nhất thất bại nhưng còn số dư cũ. | Số dư mờ + nhãn vàng + thời điểm cập nhật. |
+| Cần đăng nhập lại (NeedsReauth) | Phiên xác thực hết hạn / bị từ chối.                                                              | Nhãn cam + nút “Xác thực lại”.             |
+| Lỗi (Error)                     | Lỗi mạng, nguồn không khả dụng, hoặc phân tích dữ liệu thất bại.                                  | Nhãn đỏ + lý do (tooltip/chi tiết).        |
 
 ### 9.2. Quy tắc
 
@@ -268,48 +265,48 @@ Nội dung này tương ứng mục 13 trong nguồn.
 
 ### 10.2. Các hộp thoại
 
-| Hộp thoại | Nội dung và hành vi |
-|---|---|
+| Hộp thoại            | Nội dung và hành vi                                                                                      |
+| -------------------- | -------------------------------------------------------------------------------------------------------- |
 | Thêm / sửa tài khoản | Identifier, tên hiển thị, ghi chú, nhóm. Nút “Xác thực” mở WebView2/MSAL. Báo lỗi trùng ngay tại trường. |
-| Chi tiết tài khoản | Thông tin cơ bản, số dư, trạng thái, lịch sử vài lần đồng bộ gần nhất, nút Xác thực lại / Đồng bộ / Xóa. |
-| Tiến trình đồng bộ | Thanh tiến trình, đếm thành công/thất bại/chưa xử lý, danh sách lỗi, nút Hủy và Thử lại tài khoản lỗi. |
-| Xác nhận xóa | Nêu rõ dữ liệu sẽ bị xóa (kể cả thông tin xác thực cục bộ). |
-| Cài đặt | Ngưỡng “Mới”, số tác vụ đồng thời, thư mục log, sao lưu/khôi phục dữ liệu. |
+| Chi tiết tài khoản   | Thông tin cơ bản, số dư, trạng thái, lịch sử vài lần đồng bộ gần nhất, nút Xác thực lại / Đồng bộ / Xóa. |
+| Tiến trình đồng bộ   | Thanh tiến trình, đếm thành công/thất bại/chưa xử lý, danh sách lỗi, nút Hủy và Thử lại tài khoản lỗi.   |
+| Xác nhận xóa         | Nêu rõ dữ liệu sẽ bị xóa (kể cả thông tin xác thực cục bộ).                                              |
+| Cài đặt              | Ngưỡng “Mới”, số tác vụ đồng thời, thư mục log, sao lưu/khôi phục dữ liệu.                               |
 
 ### 10.3. Thông báo lỗi (ví dụ)
 
-| Trường hợp | Thông báo |
-|---|---|
-| Mất kết nối mạng | “Không thể kết nối. Kiểm tra mạng và thử lại. Số dư cũ vẫn được giữ.” |
-| Phiên hết hạn | “Phiên đăng nhập đã hết hạn. Nhấn Xác thực lại để tiếp tục.” |
-| Nguồn dữ liệu không khả dụng | “Không lấy được số dư từ nguồn hiện tại. Thử lại sau.” |
-| Tài khoản trùng | “Tài khoản này đã có trong danh sách.” |
+| Trường hợp                   | Thông báo                                                             |
+| ---------------------------- | --------------------------------------------------------------------- |
+| Mất kết nối mạng             | “Không thể kết nối. Kiểm tra mạng và thử lại. Số dư cũ vẫn được giữ.” |
+| Phiên hết hạn                | “Phiên đăng nhập đã hết hạn. Nhấn Xác thực lại để tiếp tục.”          |
+| Nguồn dữ liệu không khả dụng | “Không lấy được số dư từ nguồn hiện tại. Thử lại sau.”                |
+| Tài khoản trùng              | “Tài khoản này đã có trong danh sách.”                                |
 
 ## 11. Lộ trình triển khai
 
 Ước tính cho 1 lập trình viên, cần điều chỉnh sau PoC. Chi tiết kỹ thuật nguồn dữ liệu xem [TechSpec.md, mục 1](TechSpec.md).
 
-| Giai đoạn | Nội dung | Thời lượng | Sản phẩm |
-|---|---|---|---|
-| Giai đoạn 0: PoC khả thi | Kiểm chứng nguồn số dư (mục 9 nguồn); Go/No-Go. | 1–2 tuần | Báo cáo PoC, quyết định phương án. |
-| Giai đoạn 1: Nền tảng | Khung ứng dụng, SQLite, quản lý tài khoản (thêm/sửa/xóa/chống trùng), danh sách ảo hóa, tìm kiếm/lọc; bản chạy được với dữ liệu thủ công. | 2–3 tuần | Bản chạy được với dữ liệu thủ công. |
-| Giai đoạn 2: Xác thực & đồng bộ | Đồng bộ một/nhiều tài khoản. AuthService, IBalanceProvider thật, hàng đợi đồng bộ, trạng thái, thử lại, hủy. | 3–4 tuần | Bản đồng bộ một/nhiều tài khoản. |
-| Giai đoạn 3: Hoàn thiện | Log an toàn, xử lý lỗi, sao lưu, cài đặt, tối ưu hiệu năng 1.000 tài khoản. | 1–2 tuần | Bản release candidate. |
-| Giai đoạn 4: Kiểm thử & bàn giao | Chạy bộ test nghiệm thu, đóng gói .exe, tài liệu hướng dẫn. | 1–2 tuần | File .exe, hướng dẫn sử dụng. |
+| Giai đoạn                        | Nội dung                                                                                                                                  | Thời lượng | Sản phẩm                            |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------------------- |
+| Giai đoạn 0: PoC khả thi         | Kiểm chứng nguồn số dư (mục 9 nguồn); Go/No-Go.                                                                                           | 1–2 tuần   | Báo cáo PoC, quyết định phương án.  |
+| Giai đoạn 1: Nền tảng            | Khung ứng dụng, SQLite, quản lý tài khoản (thêm/sửa/xóa/chống trùng), danh sách ảo hóa, tìm kiếm/lọc; bản chạy được với dữ liệu thủ công. | 2–3 tuần   | Bản chạy được với dữ liệu thủ công. |
+| Giai đoạn 2: Xác thực & đồng bộ  | Đồng bộ một/nhiều tài khoản. AuthService, IBalanceProvider thật, hàng đợi đồng bộ, trạng thái, thử lại, hủy.                              | 3–4 tuần   | Bản đồng bộ một/nhiều tài khoản.    |
+| Giai đoạn 3: Hoàn thiện          | Log an toàn, xử lý lỗi, sao lưu, cài đặt, tối ưu hiệu năng 1.000 tài khoản.                                                               | 1–2 tuần   | Bản release candidate.              |
+| Giai đoạn 4: Kiểm thử & bàn giao | Chạy bộ test nghiệm thu, đóng gói .exe, tài liệu hướng dẫn.                                                                               | 1–2 tuần   | File .exe, hướng dẫn sử dụng.       |
 
 **Tổng ước tính:** khoảng 8–13 tuần, phụ thuộc kết quả PoC.
 
 ## 12. Rủi ro & Biện pháp giảm thiểu
 
-| Rủi ro | Mức độ | Biện pháp |
-|---|---|---|
-| Không có nguồn hợp lệ để lấy số dư | Cao | PoC sớm; Go/No-Go; phương án C dự phòng; giao diện độc lập nguồn dữ liệu. |
-| Microsoft đổi giao diện/API làm hỏng cách lấy dữ liệu | Cao | Cô lập trong IBalanceProvider; có test cảnh báo sớm; cập nhật nhanh. |
-| Bị giới hạn tốc độ / yêu cầu xác minh bổ sung | Trung bình | Giới hạn đồng thời, độ trễ giữa yêu cầu, không tự động hóa vượt kiểm tra; báo trạng thái rõ. |
-| Vi phạm điều khoản dịch vụ của Microsoft | Cao | Rà soát điều khoản; chỉ dùng tài khoản hợp pháp; người dùng tự xác thực; không né bảo vệ. |
-| Rò rỉ token/dữ liệu cục bộ | Cao | DPAPI, log lọc dữ liệu nhạy cảm, không telemetry, cân nhắc mã hóa DB. |
-| Hiệu năng giảm với 1.000 tài khoản | Thấp | Ảo hóa danh sách, truy vấn có chỉ mục, xử lý nền. |
-| Phạm vi mở rộng ngoài MVP | Trung bình | Bám mục Out of Scope; ghi nhận yêu cầu mới vào backlog giai đoạn sau. |
+| Rủi ro                                                | Mức độ     | Biện pháp                                                                                    |
+| ----------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------- |
+| Không có nguồn hợp lệ để lấy số dư                    | Cao        | PoC sớm; Go/No-Go; phương án C dự phòng; giao diện độc lập nguồn dữ liệu.                    |
+| Microsoft đổi giao diện/API làm hỏng cách lấy dữ liệu | Cao        | Cô lập trong IBalanceProvider; có test cảnh báo sớm; cập nhật nhanh.                         |
+| Bị giới hạn tốc độ / yêu cầu xác minh bổ sung         | Trung bình | Giới hạn đồng thời, độ trễ giữa yêu cầu, không tự động hóa vượt kiểm tra; báo trạng thái rõ. |
+| Vi phạm điều khoản dịch vụ của Microsoft              | Cao        | Rà soát điều khoản; chỉ dùng tài khoản hợp pháp; người dùng tự xác thực; không né bảo vệ.    |
+| Rò rỉ token/dữ liệu cục bộ                            | Cao        | DPAPI, log lọc dữ liệu nhạy cảm, không telemetry, cân nhắc mã hóa DB.                        |
+| Hiệu năng giảm với 1.000 tài khoản                    | Thấp       | Ảo hóa danh sách, truy vấn có chỉ mục, xử lý nền.                                            |
+| Phạm vi mở rộng ngoài MVP                             | Trung bình | Bám mục Out of Scope; ghi nhận yêu cầu mới vào backlog giai đoạn sau.                        |
 
 ## 13. Câu hỏi mở cần xác nhận
 
@@ -326,13 +323,13 @@ Nội dung này tương ứng mục 13 trong nguồn.
 
 ## 14. Thuật ngữ
 
-| Thuật ngữ | Định nghĩa |
-|---|---|
-| MVP | Minimum Viable Product – phiên bản tối thiểu đủ dùng đầu tiên. |
-| PoC | Proof of Concept – thử nghiệm chứng minh tính khả thi. |
-| MSAL | Microsoft Authentication Library – thư viện xác thực chính thức của Microsoft. |
-| WebView2 | Thành phần trình duyệt (Edge) nhúng trong ứng dụng Windows. |
-| DPAPI | Data Protection API của Windows – mã hóa dữ liệu gắn với người dùng Windows. |
-| MFA | Xác thực đa yếu tố. |
-| SQLite WAL | Chế độ ghi nhật ký giúp cơ sở dữ liệu an toàn khi tắt đột ngột. |
-| Stale | Dữ liệu đã cũ: có số dư nhưng quá ngưỡng thời gian hoặc lần đồng bộ mới nhất thất bại. |
+| Thuật ngữ  | Định nghĩa                                                                             |
+| ---------- | -------------------------------------------------------------------------------------- |
+| MVP        | Minimum Viable Product – phiên bản tối thiểu đủ dùng đầu tiên.                         |
+| PoC        | Proof of Concept – thử nghiệm chứng minh tính khả thi.                                 |
+| MSAL       | Microsoft Authentication Library – thư viện xác thực chính thức của Microsoft.         |
+| WebView2   | Thành phần trình duyệt (Edge) nhúng trong ứng dụng Windows.                            |
+| DPAPI      | Data Protection API của Windows – mã hóa dữ liệu gắn với người dùng Windows.           |
+| MFA        | Xác thực đa yếu tố.                                                                    |
+| SQLite WAL | Chế độ ghi nhật ký giúp cơ sở dữ liệu an toàn khi tắt đột ngột.                        |
+| Stale      | Dữ liệu đã cũ: có số dư nhưng quá ngưỡng thời gian hoặc lần đồng bộ mới nhất thất bại. |
