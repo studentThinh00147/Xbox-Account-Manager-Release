@@ -2,9 +2,8 @@ name: Release Windows Executable
 
 on:
   push:
-    branches: [ stable ]
     tags:
-      - 'v*.*.*'
+      - 'v[0-9]+.[0-9]+.[0-9]+*'   # Chỉ trigger khi push tag chuẩn: v1.0.0, v1.2.0-beta.1, v1.0.1, v.v.
 
 concurrency:
   group: release-${{ github.ref }}
@@ -15,7 +14,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build Windows .exe & Release
+    name: Build & Publish Release (${{ github.ref_name }})
     runs-on: windows-latest
 
     steps:
@@ -36,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Quality Gates (Lint & Type Check)
+      - name: Pre-build Quality Gates (Lint & Type Check)
         run: |
           uv run ruff check
           uv run mypy src/
@@ -53,32 +52,31 @@ jobs:
             --add-data "src/xbox_manager/infrastructure/db/schema.sql;xbox_manager/infrastructure/db" `
             src/xbox_manager/__main__.py
 
-      - name: Determine Release Tag
-        id: release_tag
+      - name: Check if Prerelease
+        id: check_prerelease
         shell: bash
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          # Nếu tag chứa -beta, -rc, -alpha thì đánh dấu là Prerelease trên GitHub
+          if [[ "${{ github.ref_name }}" =~ -(beta|alpha|rc) ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
           else
-            VERSION=$(uv run python -c "import xbox_manager; print(xbox_manager.__version__)")
-            TAG_NAME="v${VERSION}"
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Build Artifact to Run
         uses: actions/upload-artifact@v4
         with:
-          name: XboxAccountManager-${{ steps.release_tag.outputs.tag_name }}
+          name: XboxAccountManager-${{ github.ref_name }}
           path: dist/XboxAccountManager.exe
           if-no-files-found: error
 
-      - name: Create GitHub Release & Upload Asset
+      - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release_tag.outputs.tag_name }}
-          name: Xbox Account Manager ${{ steps.release_tag.outputs.tag_name }}
+          tag_name: ${{ github.ref_name }}
+          name: Xbox Account Manager ${{ github.ref_name }}
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.check_prerelease.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           files: |
             dist/XboxAccountManager.exe
