@@ -27,7 +27,6 @@ from xbox_manager.infrastructure.db.connection import transaction
 def _format_datetime(dt: datetime | None) -> str | None:
     if dt is None:
         return None
-    # Ensure UTC
     dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -36,7 +35,6 @@ def _parse_datetime(dt_str: str | None) -> datetime | None:
     if not dt_str:
         return None
     try:
-        # SQLite strftime format %Y-%m-%dT%H:%M:%SZ or ISO standard
         clean_str = dt_str.replace("Z", "+00:00")
         dt = datetime.fromisoformat(clean_str)
         if dt.tzinfo is None:
@@ -215,7 +213,6 @@ class SqliteAccountRepository:
             if cursor.rowcount == 0:
                 raise RecordNotFoundError(f"Account with id {account.id} not found.")
 
-        # Re-fetch updated_at set by trigger
         refetched = self.get_by_id(account.id)
         if refetched is not None:
             account.updated_at = refetched.updated_at

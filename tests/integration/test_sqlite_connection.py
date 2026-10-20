@@ -21,31 +21,24 @@ class TestSqliteConnection:
     def test_pragmas_on_disk_database(self, temp_disk_db: sqlite3.Connection) -> None:
         cursor = temp_disk_db.cursor()
 
-        # 1. journal_mode == wal
         cursor.execute("PRAGMA journal_mode;")
         assert cursor.fetchone()[0].lower() == "wal"
 
-        # 2. synchronous == 1 (NORMAL)
         cursor.execute("PRAGMA synchronous;")
         assert cursor.fetchone()[0] == 1
 
-        # 3. foreign_keys == 1 (ON)
         cursor.execute("PRAGMA foreign_keys;")
         assert cursor.fetchone()[0] == 1
 
-        # 4. busy_timeout == 5000
         cursor.execute("PRAGMA busy_timeout;")
         assert cursor.fetchone()[0] == 5000
 
-        # 5. cache_size == -64000
         cursor.execute("PRAGMA cache_size;")
         assert cursor.fetchone()[0] == -64000
 
-        # 6. temp_store == 2 (MEMORY)
         cursor.execute("PRAGMA temp_store;")
         assert cursor.fetchone()[0] == 2
 
-        # 7. encoding == UTF-8
         cursor.execute("PRAGMA encoding;")
         assert cursor.fetchone()[0] == "UTF-8"
 
@@ -85,7 +78,6 @@ class TestSqliteConnection:
         cursor.close()
 
     def test_online_backup_database(self, temp_disk_db: sqlite3.Connection, tmp_path: Path) -> None:
-        # Insert a sample row into source
         cursor = temp_disk_db.cursor()
         cursor.execute(
             "INSERT INTO accounts (identifier, auth_state) VALUES (?, ?);",
@@ -94,12 +86,10 @@ class TestSqliteConnection:
         temp_disk_db.commit()
         cursor.close()
 
-        # Perform online backup
         backup_file = tmp_path / "backup_accounts.db"
         backup_database(temp_disk_db, backup_file)
         assert backup_file.exists()
 
-        # Verify target database
         backup_conn = create_connection(backup_file)
         configure_connection(backup_conn)
         b_cursor = backup_conn.cursor()

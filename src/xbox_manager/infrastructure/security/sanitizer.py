@@ -6,7 +6,6 @@ database error snippets, or exception messages.
 
 import re
 
-# Compiled regex patterns for redaction
 _JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.]+")
 _COOKIE_PATTERN = re.compile(r"(?i)\b(Cookie|Set-Cookie):\s*[^\r\n]+")

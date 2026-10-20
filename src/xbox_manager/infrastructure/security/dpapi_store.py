@@ -15,7 +15,7 @@ from xbox_manager.core.protocols import SecretStoreProtocol
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
 
 
-class _DATA_BLOB(ctypes.Structure):  # noqa: N801
+class _DataBlob(ctypes.Structure):
     _fields_ = [
         ("cbData", wintypes.DWORD),
         ("pbData", ctypes.POINTER(ctypes.c_byte)),
@@ -41,25 +41,25 @@ class WindowsDpapiSecretStore:
             self._protect_data = self._crypt32.CryptProtectData
             self._protect_data.restype = wintypes.BOOL
             self._protect_data.argtypes = [
-                ctypes.POINTER(_DATA_BLOB),
+                ctypes.POINTER(_DataBlob),
                 wintypes.LPCWSTR,
-                ctypes.POINTER(_DATA_BLOB),
+                ctypes.POINTER(_DataBlob),
                 ctypes.c_void_p,
                 ctypes.c_void_p,
                 wintypes.DWORD,
-                ctypes.POINTER(_DATA_BLOB),
+                ctypes.POINTER(_DataBlob),
             ]
 
             self._unprotect_data = self._crypt32.CryptUnprotectData
             self._unprotect_data.restype = wintypes.BOOL
             self._unprotect_data.argtypes = [
-                ctypes.POINTER(_DATA_BLOB),
+                ctypes.POINTER(_DataBlob),
                 ctypes.POINTER(wintypes.LPWSTR),
-                ctypes.POINTER(_DATA_BLOB),
+                ctypes.POINTER(_DataBlob),
                 ctypes.c_void_p,
                 ctypes.c_void_p,
                 wintypes.DWORD,
-                ctypes.POINTER(_DATA_BLOB),
+                ctypes.POINTER(_DataBlob),
             ]
 
     def is_available(self) -> bool:
@@ -74,14 +74,14 @@ class WindowsDpapiSecretStore:
         if not plaintext:
             return b""
 
-        in_blob = _DATA_BLOB()
+        in_blob = _DataBlob()
         in_blob.cbData = len(plaintext)
         in_blob.pbData = ctypes.cast(
             (ctypes.c_char * len(plaintext)).from_buffer_copy(plaintext),
             ctypes.POINTER(ctypes.c_byte),
         )
 
-        out_blob = _DATA_BLOB()
+        out_blob = _DataBlob()
 
         success = self._protect_data(
             ctypes.byref(in_blob),
@@ -113,14 +113,14 @@ class WindowsDpapiSecretStore:
         if not ciphertext:
             return b""
 
-        in_blob = _DATA_BLOB()
+        in_blob = _DataBlob()
         in_blob.cbData = len(ciphertext)
         in_blob.pbData = ctypes.cast(
             (ctypes.c_char * len(ciphertext)).from_buffer_copy(ciphertext),
             ctypes.POINTER(ctypes.c_byte),
         )
 
-        out_blob = _DATA_BLOB()
+        out_blob = _DataBlob()
 
         success = self._unprotect_data(
             ctypes.byref(in_blob),
@@ -155,7 +155,6 @@ class DevFallbackSecretStore:
         return True
 
     def encrypt(self, plaintext: bytes) -> bytes:
-        # Simple reversible obfuscation for non-Windows dev testing only
         return bytes([b ^ self._xor_key for b in plaintext])
 
     def decrypt(self, ciphertext: bytes) -> bytes:
@@ -166,7 +165,6 @@ def get_default_secret_store() -> SecretStoreProtocol:
     """Factory returning native DPAPI store on Windows or Dev fallback on non-Windows."""
     if platform.system() == "Windows":
         return WindowsDpapiSecretStore()
-    # If running in non-Windows environment (e.g. Linux CI/dev)
     if os.environ.get("XBOX_MANAGER_ALLOW_DEV_SECRET_STORE", "1") == "1":
         return DevFallbackSecretStore()
     return WindowsDpapiSecretStore()

@@ -42,17 +42,13 @@ class TestTimeUtils:
     def test_is_fresh_calculation(self) -> None:
         now = datetime(2026, 10, 20, 12, 0, 0, tzinfo=UTC)
 
-        # Updated 2 hours ago -> Fresh
         fresh_dt = now - timedelta(hours=2)
         assert is_fresh(fresh_dt, freshness_hours=24, current_time=now) is True
 
-        # Updated 25 hours ago -> Stale
         stale_dt = now - timedelta(hours=25)
         assert is_fresh(stale_dt, freshness_hours=24, current_time=now) is False
 
-        # None -> Stale
         assert is_fresh(None, freshness_hours=24, current_time=now) is False
 
-        # Future timestamp -> Not fresh (invalid / clock drift)
         future_dt = now + timedelta(hours=1)
         assert is_fresh(future_dt, freshness_hours=24, current_time=now) is False

@@ -30,7 +30,6 @@ class TestSafeLoggingAudit:
         secret_password = "super_top_secret_password_abc"
         secret_query_code = "oauth_code_topsecret_777"
 
-        # Log various sensitive payloads
         logger.info(f"User login attempt with token: {secret_jwt}")
         logger.warning(f"Failed authorization with Bearer {secret_bearer}")
         logger.error(f"Incoming request headers: Cookie: {secret_cookie}")
@@ -39,23 +38,19 @@ class TestSafeLoggingAudit:
             f"Redirect URL: https://login.live.com/callback?code={secret_query_code}&state=xyz"
         )
 
-        # Flush logger handlers
         for handler in logger.handlers:
             handler.flush()
             handler.close()
 
-        # Read back log artifact
         assert log_file.exists()
         log_content = log_file.read_text(encoding="utf-8")
 
-        # Zero-leak assertion: Not a single raw secret must be present
         assert secret_jwt not in log_content
         assert secret_bearer not in log_content
         assert secret_cookie not in log_content
         assert secret_password not in log_content
         assert secret_query_code not in log_content
 
-        # Verify redaction markers ARE present
         assert "[REDACTED_JWT]" in log_content
         assert "Bearer [REDACTED_TOKEN]" in log_content
         assert "Cookie: [REDACTED]" in log_content

@@ -45,7 +45,6 @@ class TestSqliteAccountRepository:
         assert by_id.identifier == "masterchief@xbox.com"
         assert by_id.display_name == "John-117"
 
-        # Case-insensitive lookup (Collate NOCASE)
         by_ident = repo.get_by_identifier("MASTERCHIEF@XBOX.COM")
         assert by_ident is not None
         assert by_ident.id == saved.id
@@ -107,7 +106,6 @@ class TestSqliteAccountRepository:
         batch = repo.create_sync_batch(SyncBatch(trigger_type=TriggerType.MANUAL_SINGLE))
         assert batch.id is not None
 
-        # Add error linked to this account and batch
         error = SyncAccountError(
             batch_id=batch.id,
             account_id=account.id,
@@ -116,18 +114,14 @@ class TestSqliteAccountRepository:
         )
         repo.record_sync_error(error)
 
-        # Verify error exists
         errors_before = repo.get_recent_errors(batch.id)
         assert len(errors_before) == 1
 
-        # Delete account
         deleted = repo.delete(account.id)
         assert deleted is True
 
-        # Verify account is gone
         assert repo.get_by_id(account.id) is None
 
-        # Verify error was cascaded and deleted automatically by foreign key
         errors_after = repo.get_recent_errors(batch.id)
         assert len(errors_after) == 0
 
@@ -199,7 +193,6 @@ class TestSqliteAccountRepository:
         account = repo.create(sample_account_factory(identifier="prune_test@outlook.com"))
         assert account.id is not None
 
-        # Create old batch (> 60 days ago)
         old_time = datetime.now(UTC) - timedelta(days=65)
         old_batch = SyncBatch(
             trigger_type=TriggerType.MANUAL_ALL,
@@ -210,7 +203,6 @@ class TestSqliteAccountRepository:
         saved_old_batch = repo.create_sync_batch(old_batch)
         assert saved_old_batch.id is not None
 
-        # Manually force started_at in SQLite to test date filter
         cursor = in_memory_db.cursor()
         cursor.execute(
             "UPDATE sync_batches SET started_at = ? WHERE id = ?;",
@@ -219,7 +211,6 @@ class TestSqliteAccountRepository:
         in_memory_db.commit()
         cursor.close()
 
-        # Add error to old batch
         repo.record_sync_error(
             SyncAccountError(
                 batch_id=saved_old_batch.id,
@@ -229,11 +220,9 @@ class TestSqliteAccountRepository:
             )
         )
 
-        # Create recent batch (< 60 days ago)
         recent_batch = repo.create_sync_batch(SyncBatch(trigger_type=TriggerType.MANUAL_ALL))
         assert recent_batch.id is not None
 
-        # Prune older than 60 days
         pruned_count = repo.prune_old_batches(days=60)
         assert pruned_count >= 1
 

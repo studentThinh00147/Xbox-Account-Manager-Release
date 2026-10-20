@@ -30,7 +30,6 @@ def get_default_database_dir() -> Path:
         base_dir = Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local"
         return base_dir / "XboxAccountManager" / "data"
 
-    # Linux / macOS / POSIX fallback
     xdg_data = os.environ.get("XDG_DATA_HOME")
     base_dir = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
     return base_dir / "XboxAccountManager" / "data"
@@ -92,7 +91,7 @@ def create_connection(database_path: str | Path | None = None) -> sqlite3.Connec
         conn = sqlite3.connect(
             str(db_path),
             timeout=5.0,
-            isolation_level=None,  # Explicit transaction control
+            isolation_level=None,
             check_same_thread=False,
         )
         configure_connection(conn)

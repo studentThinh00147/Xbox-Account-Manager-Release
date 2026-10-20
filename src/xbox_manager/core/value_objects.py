@@ -99,7 +99,6 @@ def evaluate_view_state(
 
         return ViewState.FRESH
 
-    # balance_amount is None
     if last_sync_status in (SyncStatus.FAILED, SyncStatus.CANCELLED):
         return ViewState.ERROR
 

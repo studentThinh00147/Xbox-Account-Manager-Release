@@ -83,7 +83,7 @@ def sample_account_factory() -> Callable[..., Account]:
                 datetime.now(UTC) if balance_amount is not None else None
             )
         else:
-            actual_updated_at = balance_updated_at  # type: ignore[assignment]
+            actual_updated_at = balance_updated_at
 
         return Account(
             identifier=identifier,

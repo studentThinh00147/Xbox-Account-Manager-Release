@@ -56,7 +56,6 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             f"than supported target {TARGET_SCHEMA_VERSION}"
         )
 
-    # Version 0 -> 1: Initial schema installation
     if current_version == 0:
         ddl_script = load_schema_ddl()
         cursor = conn.cursor()

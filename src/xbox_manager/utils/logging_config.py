@@ -57,7 +57,6 @@ def setup_logging(
     formatter = logging.Formatter(fmt=DEFAULT_LOG_FORMAT, datefmt=DEFAULT_DATE_FORMAT)
     safe_filter = SafeLogFilter()
 
-    # Console Handler
     if console_output:
         console_handler = logging.StreamHandler(sys.stdout)
         console_handler.setLevel(log_level)
@@ -65,7 +64,6 @@ def setup_logging(
         console_handler.addFilter(safe_filter)
         logger.addHandler(console_handler)
 
-    # File Handler
     if log_file_path is None:
         log_dir = get_default_log_dir()
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -76,7 +74,7 @@ def setup_logging(
 
     file_handler = RotatingFileHandler(
         str(target_log_file),
-        maxBytes=5 * 1024 * 1024,  # 5 MB
+        maxBytes=5 * 1024 * 1024,
         backupCount=5,
         encoding="utf-8",
     )

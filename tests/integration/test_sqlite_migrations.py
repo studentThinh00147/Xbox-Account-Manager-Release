@@ -27,7 +27,6 @@ class TestSqliteMigrations:
         initialize_database(conn)
         assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
 
-        # Verify tables exist
         cursor = conn.cursor()
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
         tables = {row[0] for row in cursor.fetchall()}
@@ -44,7 +43,6 @@ class TestSqliteMigrations:
         initialize_database(conn)
         assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
 
-        # Calling again should be a clean no-op
         initialize_database(conn)
         assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
         conn.close()

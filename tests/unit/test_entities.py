@@ -42,7 +42,7 @@ class TestAccountEntity:
         """Verify __slots__ prevents dynamic attributes and saves memory."""
         account = Account(identifier="user@example.com")
         with pytest.raises(AttributeError):
-            account.undefined_custom_field = "unexpected"  # type: ignore[attr-defined]
+            account.undefined_custom_field = "unexpected"
 
     def test_default_timestamps_are_utc(self) -> None:
         before = datetime.now(UTC)
@@ -106,4 +106,4 @@ class TestAccountBalanceUpdateDTO:
         assert dto.account_id == 10
         assert dto.balance_amount == 100.0
         with pytest.raises((AttributeError, TypeError)):
-            dto.balance_amount = 200.0  # type: ignore[misc]
+            dto.balance_amount = 200.0

@@ -66,7 +66,6 @@ class TestDbBatchInsertPerformance:
             for a in accounts
         ]
 
-        # Measure insertion and commit time
         start_time = time.perf_counter()
 
         with transaction(temp_disk_db) as cursor:
@@ -74,12 +73,10 @@ class TestDbBatchInsertPerformance:
 
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
 
-        # Assert data integrity
         cursor = temp_disk_db.cursor()
         cursor.execute("SELECT count(*) FROM accounts;")
         count = cursor.fetchone()[0]
         cursor.close()
 
         assert count == 1000
-        # Architecture.md §5.1 Pass/Fail gate: <= 800 ms
         assert elapsed_ms <= 800.0, f"Batch insert took {elapsed_ms:.2f}ms (threshold: 800ms)"
