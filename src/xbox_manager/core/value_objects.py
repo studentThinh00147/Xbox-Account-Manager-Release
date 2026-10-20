@@ -1,0 +1,106 @@
+"""Core Domain Value Objects (Enums & ViewState evaluation logic).
+
+Pure Python with zero external framework dependencies.
+"""
+
+from datetime import UTC, datetime
+from enum import StrEnum
+
+
+class AuthState(StrEnum):
+    """Authentication state of an account."""
+
+    NOT_AUTHENTICATED = "NOT_AUTHENTICATED"
+    AUTHENTICATED = "AUTHENTICATED"
+    NEEDS_REAUTH = "NEEDS_REAUTH"
+
+
+class SyncStatus(StrEnum):
+    """Synchronization status of an individual account."""
+
+    IDLE = "IDLE"
+    SYNCING = "SYNCING"
+    SUCCESS = "SUCCESS"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class TriggerType(StrEnum):
+    """Trigger mechanism for a batch synchronization run."""
+
+    MANUAL_ALL = "MANUAL_ALL"
+    MANUAL_SELECTED = "MANUAL_SELECTED"
+    MANUAL_SINGLE = "MANUAL_SINGLE"
+    RETRY_FAILED = "RETRY_FAILED"
+
+
+class BatchStatus(StrEnum):
+    """Overall status of a batch synchronization session."""
+
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class BalanceSource(StrEnum):
+    """Approved source used to extract account balance."""
+
+    REVERSE_MS_LOGIN_INTERNAL_API = "REVERSE_MS_LOGIN_INTERNAL_API"
+
+
+class ViewState(StrEnum):
+    """Presentation view state mapped from account domain data (TechSpec §6)."""
+
+    NO_DATA = "NoData"
+    SYNCING = "Syncing"
+    FRESH = "Fresh"
+    STALE = "Stale"
+    NEEDS_REAUTH = "NeedsReauth"
+    ERROR = "Error"
+
+
+def evaluate_view_state(
+    last_sync_status: SyncStatus,
+    auth_state: AuthState,
+    balance_amount: float | None,
+    balance_updated_at: datetime | None,
+    freshness_hours: int = 24,
+    current_time: datetime | None = None,
+) -> ViewState:
+    """Evaluate presentation view state based on business priority rules (TechSpec §6.1).
+
+    Priority:
+    1. Task currently running -> Syncing
+    2. Needs re-authentication -> NeedsReauth
+    3. Has snapshot but expired or latest sync failed/cancelled -> Stale
+    4. No snapshot and latest sync failed/cancelled -> Error
+    5. No snapshot and no error -> NoData
+    6. Valid snapshot within freshness window and no newer failure -> Fresh
+    """
+    if last_sync_status == SyncStatus.SYNCING:
+        return ViewState.SYNCING
+
+    if auth_state == AuthState.NEEDS_REAUTH:
+        return ViewState.NEEDS_REAUTH
+
+    now = current_time or datetime.now(UTC)
+
+    if balance_amount is not None:
+        if last_sync_status in (SyncStatus.FAILED, SyncStatus.CANCELLED):
+            return ViewState.STALE
+
+        if balance_updated_at is None:
+            return ViewState.STALE
+
+        age_seconds = (now - balance_updated_at).total_seconds()
+        if age_seconds >= (freshness_hours * 3600):
+            return ViewState.STALE
+
+        return ViewState.FRESH
+
+    # balance_amount is None
+    if last_sync_status in (SyncStatus.FAILED, SyncStatus.CANCELLED):
+        return ViewState.ERROR
+
+    return ViewState.NO_DATA

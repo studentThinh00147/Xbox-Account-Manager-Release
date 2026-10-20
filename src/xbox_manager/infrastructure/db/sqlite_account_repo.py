@@ -1,0 +1,446 @@
+"""SQLite implementation of AccountRepositoryProtocol."""
+
+import sqlite3
+from datetime import UTC, datetime
+
+from xbox_manager.core.entities import (
+    Account,
+    AccountBalanceUpdateDTO,
+    SyncAccountError,
+    SyncBatch,
+)
+from xbox_manager.core.exceptions import (
+    AccountDuplicateError,
+    PersistenceError,
+    RecordNotFoundError,
+)
+from xbox_manager.core.value_objects import (
+    AuthState,
+    BalanceSource,
+    BatchStatus,
+    SyncStatus,
+    TriggerType,
+)
+from xbox_manager.infrastructure.db.connection import transaction
+
+
+def _format_datetime(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    # Ensure UTC
+    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_datetime(dt_str: str | None) -> datetime | None:
+    if not dt_str:
+        return None
+    try:
+        # SQLite strftime format %Y-%m-%dT%H:%M:%SZ or ISO standard
+        clean_str = dt_str.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(clean_str)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+    except (ValueError, TypeError):
+        return None
+
+
+def _row_to_account(row: sqlite3.Row) -> Account:
+    return Account(
+        id=row["id"],
+        identifier=row["identifier"],
+        display_name=row["display_name"],
+        note=row["note"],
+        tags=row["tags"],
+        auth_state=AuthState(row["auth_state"]),
+        encrypted_secret_blob=row["encrypted_secret_blob"],
+        balance_amount=float(row["balance_amount"]) if row["balance_amount"] is not None else None,
+        balance_currency=row["balance_currency"],
+        balance_updated_at=_parse_datetime(row["balance_updated_at"]),
+        balance_source=BalanceSource(row["balance_source"]) if row["balance_source"] else None,
+        last_sync_status=SyncStatus(row["last_sync_status"]),
+        created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
+        updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
+    )
+
+
+def _row_to_sync_batch(row: sqlite3.Row) -> SyncBatch:
+    return SyncBatch(
+        id=row["id"],
+        trigger_type=TriggerType(row["trigger_type"]),
+        started_at=_parse_datetime(row["started_at"]) or datetime.now(UTC),
+        finished_at=_parse_datetime(row["finished_at"]),
+        total_accounts=row["total_accounts"],
+        success_count=row["success_count"],
+        failed_count=row["failed_count"],
+        cancelled_count=row["cancelled_count"],
+        duration_ms=row["duration_ms"],
+        status=BatchStatus(row["status"]),
+        created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
+    )
+
+
+def _row_to_sync_error(row: sqlite3.Row) -> SyncAccountError:
+    return SyncAccountError(
+        id=row["id"],
+        batch_id=row["batch_id"],
+        account_id=row["account_id"],
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        raw_response_snippet=row["raw_response_snippet"],
+        occurred_at=_parse_datetime(row["occurred_at"]) or datetime.now(UTC),
+    )
+
+
+class SqliteAccountRepository:
+    """Repository managing Account, SyncBatch, and SyncAccountError persistence in SQLite."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._conn = connection
+
+    def get_by_id(self, account_id: int) -> Account | None:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute("SELECT * FROM accounts WHERE id = ?;", (account_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            return _row_to_account(row)
+        finally:
+            cursor.close()
+
+    def get_by_identifier(self, identifier: str) -> Account | None:
+        norm_identifier = identifier.strip().lower()
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT * FROM accounts WHERE identifier = ? COLLATE NOCASE;",
+                (norm_identifier,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            return _row_to_account(row)
+        finally:
+            cursor.close()
+
+    def list_all(self) -> list[Account]:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute("SELECT * FROM accounts ORDER BY id ASC;")
+            return [_row_to_account(row) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
+    def create(self, account: Account) -> Account:
+        query = """
+            INSERT INTO accounts (
+                identifier, display_name, note, tags, auth_state,
+                encrypted_secret_blob, balance_amount, balance_currency,
+                balance_updated_at, balance_source, last_sync_status,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        params = (
+            account.identifier,
+            account.display_name,
+            account.note,
+            account.tags,
+            account.auth_state.value,
+            account.encrypted_secret_blob,
+            account.balance_amount,
+            account.balance_currency,
+            _format_datetime(account.balance_updated_at),
+            account.balance_source.value if account.balance_source else None,
+            account.last_sync_status.value,
+            _format_datetime(account.created_at),
+            _format_datetime(account.updated_at),
+        )
+
+        with transaction(self._conn) as cursor:
+            try:
+                cursor.execute(query, params)
+                inserted_id = cursor.lastrowid
+                if inserted_id is None:
+                    raise PersistenceError("Insert into accounts did not return rowid.")
+                account.id = inserted_id
+                return account
+            except sqlite3.IntegrityError as exc:
+                err_msg = str(exc).lower()
+                if "unique" in err_msg or "uq_accounts_identifier" in err_msg:
+                    raise AccountDuplicateError(
+                        f"Account with identifier '{account.identifier}' already exists.",
+                        safe_details=str(exc),
+                    ) from exc
+                raise PersistenceError(
+                    f"Integrity error creating account '{account.identifier}'",
+                    safe_details=str(exc),
+                ) from exc
+
+    def update(self, account: Account) -> Account:
+        if account.id is None:
+            raise PersistenceError("Cannot update account without an id.")
+
+        query = """
+            UPDATE accounts
+            SET display_name = ?,
+                note = ?,
+                tags = ?,
+                auth_state = ?,
+                encrypted_secret_blob = ?,
+                balance_amount = ?,
+                balance_currency = ?,
+                balance_updated_at = ?,
+                balance_source = ?,
+                last_sync_status = ?
+            WHERE id = ?;
+        """
+        params = (
+            account.display_name,
+            account.note,
+            account.tags,
+            account.auth_state.value,
+            account.encrypted_secret_blob,
+            account.balance_amount,
+            account.balance_currency,
+            _format_datetime(account.balance_updated_at),
+            account.balance_source.value if account.balance_source else None,
+            account.last_sync_status.value,
+            account.id,
+        )
+
+        with transaction(self._conn) as cursor:
+            cursor.execute(query, params)
+            if cursor.rowcount == 0:
+                raise RecordNotFoundError(f"Account with id {account.id} not found.")
+
+        # Re-fetch updated_at set by trigger
+        refetched = self.get_by_id(account.id)
+        if refetched is not None:
+            account.updated_at = refetched.updated_at
+        return account
+
+    def delete(self, account_id: int) -> bool:
+        with transaction(self._conn) as cursor:
+            cursor.execute("DELETE FROM accounts WHERE id = ?;", (account_id,))
+            return cursor.rowcount > 0
+
+    def delete_bulk(self, account_ids: list[int]) -> int:
+        if not account_ids:
+            return 0
+        placeholders = ",".join("?" for _ in account_ids)
+        with transaction(self._conn) as cursor:
+            cursor.execute(f"DELETE FROM accounts WHERE id IN ({placeholders});", account_ids)
+            return cursor.rowcount
+
+    def update_balance_and_status(
+        self,
+        account_id: int,
+        amount: float | None,
+        currency: str | None,
+        updated_at: datetime | None,
+        source: BalanceSource | None,
+        status: SyncStatus,
+    ) -> None:
+        query = """
+            UPDATE accounts
+            SET balance_amount = ?,
+                balance_currency = ?,
+                balance_updated_at = ?,
+                balance_source = ?,
+                last_sync_status = ?
+            WHERE id = ?;
+        """
+        params = (
+            amount,
+            currency.upper() if currency else None,
+            _format_datetime(updated_at),
+            source.value if source else None,
+            status.value,
+            account_id,
+        )
+        with transaction(self._conn) as cursor:
+            cursor.execute(query, params)
+            if cursor.rowcount == 0:
+                raise RecordNotFoundError(f"Account with id {account_id} not found.")
+
+    def batch_update_balances(self, updates: list[AccountBalanceUpdateDTO]) -> None:
+        if not updates:
+            return
+
+        query = """
+            UPDATE accounts
+            SET balance_amount = ?,
+                balance_currency = ?,
+                balance_updated_at = ?,
+                balance_source = ?,
+                last_sync_status = ?
+            WHERE id = ?;
+        """
+        rows = [
+            (
+                u.balance_amount,
+                u.balance_currency.upper() if u.balance_currency else None,
+                _format_datetime(u.balance_updated_at),
+                u.balance_source.value if u.balance_source else None,
+                u.last_sync_status.value,
+                u.account_id,
+            )
+            for u in updates
+        ]
+
+        with transaction(self._conn) as cursor:
+            cursor.executemany(query, rows)
+
+    def create_sync_batch(self, batch: SyncBatch) -> SyncBatch:
+        query = """
+            INSERT INTO sync_batches (
+                trigger_type, started_at, finished_at, total_accounts,
+                success_count, failed_count, cancelled_count, duration_ms,
+                status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        params = (
+            batch.trigger_type.value,
+            _format_datetime(batch.started_at),
+            _format_datetime(batch.finished_at),
+            batch.total_accounts,
+            batch.success_count,
+            batch.failed_count,
+            batch.cancelled_count,
+            batch.duration_ms,
+            batch.status.value,
+            _format_datetime(batch.created_at),
+        )
+        with transaction(self._conn) as cursor:
+            cursor.execute(query, params)
+            inserted_id = cursor.lastrowid
+            if inserted_id is None:
+                raise PersistenceError("Insert into sync_batches did not return rowid.")
+            batch.id = inserted_id
+            return batch
+
+    def update_sync_batch(self, batch: SyncBatch) -> None:
+        if batch.id is None:
+            raise PersistenceError("Cannot update sync batch without an id.")
+
+        query = """
+            UPDATE sync_batches
+            SET finished_at = ?,
+                total_accounts = ?,
+                success_count = ?,
+                failed_count = ?,
+                cancelled_count = ?,
+                duration_ms = ?,
+                status = ?
+            WHERE id = ?;
+        """
+        params = (
+            _format_datetime(batch.finished_at),
+            batch.total_accounts,
+            batch.success_count,
+            batch.failed_count,
+            batch.cancelled_count,
+            batch.duration_ms,
+            batch.status.value,
+            batch.id,
+        )
+        with transaction(self._conn) as cursor:
+            cursor.execute(query, params)
+            if cursor.rowcount == 0:
+                raise RecordNotFoundError(f"Sync batch with id {batch.id} not found.")
+
+    def get_sync_batch(self, batch_id: int) -> SyncBatch | None:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute("SELECT * FROM sync_batches WHERE id = ?;", (batch_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            return _row_to_sync_batch(row)
+        finally:
+            cursor.close()
+
+    def list_sync_batches(self, limit: int = 50) -> list[SyncBatch]:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT * FROM sync_batches ORDER BY started_at DESC LIMIT ?;",
+                (limit,),
+            )
+            return [_row_to_sync_batch(row) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
+    def record_sync_error(self, error: SyncAccountError) -> None:
+        query = """
+            INSERT INTO sync_account_errors (
+                batch_id, account_id, error_code, error_message,
+                raw_response_snippet, occurred_at
+            ) VALUES (?, ?, ?, ?, ?, ?);
+        """
+        params = (
+            error.batch_id,
+            error.account_id,
+            error.error_code,
+            error.error_message,
+            error.raw_response_snippet,
+            _format_datetime(error.occurred_at),
+        )
+        with transaction(self._conn) as cursor:
+            cursor.execute(query, params)
+            inserted_id = cursor.lastrowid
+            if inserted_id is None:
+                raise PersistenceError("Insert into sync_account_errors did not return rowid.")
+            error.id = inserted_id
+
+    def record_sync_errors_bulk(self, errors: list[SyncAccountError]) -> None:
+        if not errors:
+            return
+
+        query = """
+            INSERT INTO sync_account_errors (
+                batch_id, account_id, error_code, error_message,
+                raw_response_snippet, occurred_at
+            ) VALUES (?, ?, ?, ?, ?, ?);
+        """
+        rows = [
+            (
+                e.batch_id,
+                e.account_id,
+                e.error_code,
+                e.error_message,
+                e.raw_response_snippet,
+                _format_datetime(e.occurred_at),
+            )
+            for e in errors
+        ]
+        with transaction(self._conn) as cursor:
+            cursor.executemany(query, rows)
+
+    def get_recent_errors(self, batch_id: int) -> list[SyncAccountError]:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT * FROM sync_account_errors WHERE batch_id = ? ORDER BY id ASC;",
+                (batch_id,),
+            )
+            return [_row_to_sync_error(row) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
+    def prune_old_batches(self, days: int = 60) -> int:
+        """Delete sync batches older than specified days and cascade errors.
+
+        DatabaseSchema §10.4.
+        """
+        query = """
+            DELETE FROM sync_batches
+            WHERE started_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-' || ? || ' days');
+        """
+        with transaction(self._conn) as cursor:
+            cursor.execute(query, (str(days),))
+            deleted_count = cursor.rowcount
+            cursor.execute("PRAGMA incremental_vacuum;")
+            return deleted_count

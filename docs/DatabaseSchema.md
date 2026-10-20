@@ -1,11 +1,12 @@
 # ĐẶC TẢ THIẾT KẾ CƠ SỞ DỮ LIỆU (DATABASE SCHEMA SPECIFICATION)
 
 ## Dự án: Xbox Account Manager (Windows Desktop)
+
 **Tài liệu tham chiếu chuẩn kỹ thuật (Architecture Reference Baseline)**
-*Phiên bản:* 1.0.0
-*Trạng thái:* Phê duyệt kiến trúc (Architecture Approved)
-*Hệ quản trị CSDL:* SQLite 3 (WAL Mode)
-*Mục tiêu tải MVP:* Tối đa 1.000 tài khoản cục bộ
+_Phiên bản:_ 1.0.0
+_Trạng thái:_ Phê duyệt kiến trúc (Architecture Approved)
+_Hệ quản trị CSDL:_ SQLite 3 (WAL Mode)
+_Mục tiêu tải MVP:_ Tối đa 1.000 tài khoản cục bộ
 
 ---
 
@@ -129,55 +130,54 @@ PRAGMA encoding = 'UTF-8';
 
 Bảng trung tâm lưu trữ thông tin nhận dạng, cấu hình, dữ liệu xác thực mã hóa và số dư tài chính mới nhất của từng tài khoản.
 
-| Tên cột | Kiểu SQLite | Ràng buộc (Constraints) | Ý nghĩa nghiệp vụ & Quy tắc kỹ thuật |
-| :--- | :--- | :--- | :--- |
-| `id` | `INTEGER` | `PRIMARY KEY AUTOINCREMENT` | Khóa chính nội bộ (Surrogate Key). Dùng cho liên kết khóa ngoại. |
-| `identifier` | `TEXT` | `NOT NULL UNIQUE COLLATE NOCASE` | Định danh tài khoản (thường là email Microsoft). Phải được chuẩn hóa (trim khoảng trắng, chuyển chữ thường) trước khi lưu nhằm đảm bảo tính đơn nhất tuyệt đối (chống trùng lặp theo FR-01). |
-| `display_name` | `TEXT` | `NULL` | Tên hiển thị người dùng hoặc Gamertag Xbox. Có thể rỗng nếu chưa truy xuất được. |
-| `note` | `TEXT` | `NULL` | Ghi chú cá nhân do người dùng nhập. |
-| `tags` | `TEXT` | `NULL` | Danh sách nhãn phân nhóm, lưu dưới dạng chuỗi phân tách bởi dấu phẩy (ví dụ: `GroupA,VIP,US`) hoặc chuỗi JSON thô, phục vụ tìm kiếm và lọc danh mục. |
-| `auth_state` | `TEXT` | `NOT NULL DEFAULT 'NOT_AUTHENTICATED' CHECK (auth_state IN ('NOT_AUTHENTICATED', 'AUTHENTICATED', 'NEEDS_REAUTH'))` | Trạng thái xác thực của tài khoản: <br>- `NOT_AUTHENTICATED`: Chưa đăng nhập.<br>- `AUTHENTICATED`: Đang có phiên token hợp lệ.<br>- `NEEDS_REAUTH`: Phiên hết hạn/bị từ chối bởi Microsoft. |
-| `encrypted_secret_blob` | `BLOB` | `NULL` | Chứa refresh token / auth cookies đã được mã hóa bằng **Windows Data Protection API (DPAPI)** với phạm vi `CurrentUser`. Tuyệt đối không lưu mật khẩu hay token dạng plain-text. |
-| `balance_amount` | `REAL` | `NULL` | Số dư tài khoản hợp lệ gần nhất. Giá trị `NULL` đại diện cho "Chưa có dữ liệu" (NoData). Tuyệt đối **không tự suy diễn thành 0.00**. |
-| `balance_currency` | `TEXT` | `NULL CHECK (balance_currency IS NULL OR length(balance_currency) = 3)` | Mã tiền tệ chuẩn ISO-4217 gồm 3 ký tự (ví dụ: `USD`, `VND`, `EUR`, `BRL`). |
-| `balance_updated_at` | `TEXT` | `NULL` | Thời điểm UTC lấy số dư thành công gần nhất theo định dạng ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`). Dùng để tính toán trạng thái `Fresh` (< 24h) hoặc `Stale` (≥ 24h). |
-| `balance_source` | `TEXT` | `NULL CHECK (balance_source IS NULL OR balance_source IN ('REVERSE_MS_LOGIN_INTERNAL_API'))` | Phương thức trích xuất số dư: <br>- `REVERSE_MS_LOGIN_INTERNAL_API`: Reverse Microsoft Login API để xác thực và Internal Microsoft/Xbox API để lấy số dư. |
-| `last_sync_status` | `TEXT` | `NOT NULL DEFAULT 'IDLE' CHECK (last_sync_status IN ('IDLE', 'SYNCING', 'SUCCESS', 'FAILED', 'CANCELLED'))` | Trạng thái đồng bộ gần nhất của riêng tài khoản đó. |
-| `created_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Dấu thời gian tạo bản ghi (UTC). |
-| `updated_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Dấu thời gian cập nhật bản ghi gần nhất (UTC). Tự động cập nhật qua Trigger. |
+| Tên cột                 | Kiểu SQLite | Ràng buộc (Constraints)                                                                                             | Ý nghĩa nghiệp vụ & Quy tắc kỹ thuật                                                                                                                                                         |
+| :---------------------- | :---------- | :------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                    | `INTEGER`   | `PRIMARY KEY AUTOINCREMENT`                                                                                         | Khóa chính nội bộ (Surrogate Key). Dùng cho liên kết khóa ngoại.                                                                                                                             |
+| `identifier`            | `TEXT`      | `NOT NULL UNIQUE COLLATE NOCASE`                                                                                    | Định danh tài khoản (thường là email Microsoft). Phải được chuẩn hóa (trim khoảng trắng, chuyển chữ thường) trước khi lưu nhằm đảm bảo tính đơn nhất tuyệt đối (chống trùng lặp theo FR-01). |
+| `display_name`          | `TEXT`      | `NULL`                                                                                                              | Tên hiển thị người dùng hoặc Gamertag Xbox. Có thể rỗng nếu chưa truy xuất được.                                                                                                             |
+| `note`                  | `TEXT`      | `NULL`                                                                                                              | Ghi chú cá nhân do người dùng nhập.                                                                                                                                                          |
+| `tags`                  | `TEXT`      | `NULL`                                                                                                              | Danh sách nhãn phân nhóm, lưu dưới dạng chuỗi phân tách bởi dấu phẩy (ví dụ: `GroupA,VIP,US`) hoặc chuỗi JSON thô, phục vụ tìm kiếm và lọc danh mục.                                         |
+| `auth_state`            | `TEXT`      | `NOT NULL DEFAULT 'NOT_AUTHENTICATED' CHECK (auth_state IN ('NOT_AUTHENTICATED', 'AUTHENTICATED', 'NEEDS_REAUTH'))` | Trạng thái xác thực của tài khoản: <br>- `NOT_AUTHENTICATED`: Chưa đăng nhập.<br>- `AUTHENTICATED`: Đang có phiên token hợp lệ.<br>- `NEEDS_REAUTH`: Phiên hết hạn/bị từ chối bởi Microsoft. |
+| `encrypted_secret_blob` | `BLOB`      | `NULL`                                                                                                              | Chứa refresh token / auth cookies đã được mã hóa bằng **Windows Data Protection API (DPAPI)** với phạm vi `CurrentUser`. Tuyệt đối không lưu mật khẩu hay token dạng plain-text.             |
+| `balance_amount`        | `REAL`      | `NULL`                                                                                                              | Số dư tài khoản hợp lệ gần nhất. Giá trị `NULL` đại diện cho "Chưa có dữ liệu" (NoData). Tuyệt đối **không tự suy diễn thành 0.00**.                                                         |
+| `balance_currency`      | `TEXT`      | `NULL CHECK (balance_currency IS NULL OR length(balance_currency) = 3)`                                             | Mã tiền tệ chuẩn ISO-4217 gồm 3 ký tự (ví dụ: `USD`, `VND`, `EUR`, `BRL`).                                                                                                                   |
+| `balance_updated_at`    | `TEXT`      | `NULL`                                                                                                              | Thời điểm UTC lấy số dư thành công gần nhất theo định dạng ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`). Dùng để tính toán trạng thái `Fresh` (< 24h) hoặc `Stale` (≥ 24h).                             |
+| `balance_source`        | `TEXT`      | `NULL CHECK (balance_source IS NULL OR balance_source IN ('REVERSE_MS_LOGIN_INTERNAL_API'))`                        | Phương thức trích xuất số dư: <br>- `REVERSE_MS_LOGIN_INTERNAL_API`: Reverse Microsoft Login API để xác thực và Internal Microsoft/Xbox API để lấy số dư.                                    |
+| `last_sync_status`      | `TEXT`      | `NOT NULL DEFAULT 'IDLE' CHECK (last_sync_status IN ('IDLE', 'SYNCING', 'SUCCESS', 'FAILED', 'CANCELLED'))`         | Trạng thái đồng bộ gần nhất của riêng tài khoản đó.                                                                                                                                          |
+| `created_at`            | `TEXT`      | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`                                                          | Dấu thời gian tạo bản ghi (UTC).                                                                                                                                                             |
+| `updated_at`            | `TEXT`      | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`                                                          | Dấu thời gian cập nhật bản ghi gần nhất (UTC). Tự động cập nhật qua Trigger.                                                                                                                 |
 
 ### 5.2. Bảng `sync_batches` (Lưu thông tin Master phiên đồng bộ)
 
 Quản lý một phiên đồng bộ do người dùng kích hoạt (hoặc xử lý thử lại).
 
-| Tên cột | Kiểu SQLite | Ràng buộc (Constraints) | Ý nghĩa nghiệp vụ & Quy tắc kỹ thuật |
-| :--- | :--- | :--- | :--- |
-| `id` | `INTEGER` | `PRIMARY KEY AUTOINCREMENT` | Khóa chính phiên đồng bộ. |
-| `trigger_type` | `TEXT` | `NOT NULL CHECK (trigger_type IN ('MANUAL_ALL', 'MANUAL_SELECTED', 'MANUAL_SINGLE', 'RETRY_FAILED'))` | Loại kích hoạt: Toàn bộ danh sách, các dòng được chọn, một tài khoản đơn lẻ hoặc thử lại các tài khoản lỗi. |
-| `started_at` | `TEXT` | `NOT NULL` | Thời điểm bắt đầu phiên đồng bộ (UTC ISO-8601). |
-| `finished_at` | `TEXT` | `NULL` | Thời điểm kết thúc phiên (UTC ISO-8601). Rỗng khi đang chạy. |
-| `total_accounts` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (total_accounts >= 0)` | Tổng số lượng tài khoản được đưa vào hàng đợi đồng bộ của batch này. |
-| `success_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (success_count >= 0)` | Số tài khoản đồng bộ số dư thành công. |
-| `failed_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (failed_count >= 0)` | Số tài khoản thất bại (ghi kèm lỗi vào bảng con). |
-| `cancelled_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (cancelled_count >= 0)` | Số tài khoản bị hủy khi người dùng nhấn nút "Cancel". |
-| `duration_ms` | `INTEGER` | `NULL CHECK (duration_ms IS NULL OR duration_ms >= 0)` | Tổng thời gian thực thi tính bằng mili-giây. |
-| `status` | `TEXT` | `NOT NULL DEFAULT 'RUNNING' CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'))` | Trạng thái tổng quát của batch. |
-| `created_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Thời điểm tạo bản ghi. |
+| Tên cột           | Kiểu SQLite | Ràng buộc (Constraints)                                                                               | Ý nghĩa nghiệp vụ & Quy tắc kỹ thuật                                                                        |
+| :---------------- | :---------- | :---------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------- |
+| `id`              | `INTEGER`   | `PRIMARY KEY AUTOINCREMENT`                                                                           | Khóa chính phiên đồng bộ.                                                                                   |
+| `trigger_type`    | `TEXT`      | `NOT NULL CHECK (trigger_type IN ('MANUAL_ALL', 'MANUAL_SELECTED', 'MANUAL_SINGLE', 'RETRY_FAILED'))` | Loại kích hoạt: Toàn bộ danh sách, các dòng được chọn, một tài khoản đơn lẻ hoặc thử lại các tài khoản lỗi. |
+| `started_at`      | `TEXT`      | `NOT NULL`                                                                                            | Thời điểm bắt đầu phiên đồng bộ (UTC ISO-8601).                                                             |
+| `finished_at`     | `TEXT`      | `NULL`                                                                                                | Thời điểm kết thúc phiên (UTC ISO-8601). Rỗng khi đang chạy.                                                |
+| `total_accounts`  | `INTEGER`   | `NOT NULL DEFAULT 0 CHECK (total_accounts >= 0)`                                                      | Tổng số lượng tài khoản được đưa vào hàng đợi đồng bộ của batch này.                                        |
+| `success_count`   | `INTEGER`   | `NOT NULL DEFAULT 0 CHECK (success_count >= 0)`                                                       | Số tài khoản đồng bộ số dư thành công.                                                                      |
+| `failed_count`    | `INTEGER`   | `NOT NULL DEFAULT 0 CHECK (failed_count >= 0)`                                                        | Số tài khoản thất bại (ghi kèm lỗi vào bảng con).                                                           |
+| `cancelled_count` | `INTEGER`   | `NOT NULL DEFAULT 0 CHECK (cancelled_count >= 0)`                                                     | Số tài khoản bị hủy khi người dùng nhấn nút "Cancel".                                                       |
+| `duration_ms`     | `INTEGER`   | `NULL CHECK (duration_ms IS NULL OR duration_ms >= 0)`                                                | Tổng thời gian thực thi tính bằng mili-giây.                                                                |
+| `status`          | `TEXT`      | `NOT NULL DEFAULT 'RUNNING' CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'))`        | Trạng thái tổng quát của batch.                                                                             |
+| `created_at`      | `TEXT`      | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`                                            | Thời điểm tạo bản ghi.                                                                                      |
 
 ### 5.3. Bảng `sync_account_errors` (Lưu thông tin Detail lỗi từng tài khoản)
 
 Chỉ ghi nhận khi một tài khoản gặp sự cố trong phiên đồng bộ tương ứng. Nếu phiên sync thành công 100%, bảng này không phát sinh bất kỳ bản ghi nào.
 
-| Tên cột | Kiểu SQLite | Ràng buộc (Constraints) | Ý nghĩa nghiệp vụ & Quy tắc kỹ thuật |
-| :--- | :--- | :--- | :--- |
-| `id` | `INTEGER` | `PRIMARY KEY AUTOINCREMENT` | Khóa chính bản ghi lỗi. |
-| `batch_id` | `INTEGER` | `NOT NULL REFERENCES sync_batches(id) ON DELETE CASCADE` | Tham chiếu tới phiên đồng bộ cha. Xóa batch tự động dọn dẹp lỗi tương ứng. |
-| `account_id` | `INTEGER` | `NOT NULL REFERENCES accounts(id) ON DELETE CASCADE` | Tham chiếu tới tài khoản bị lỗi. Nếu tài khoản bị xóa khỏi ứng dụng, log lỗi liên đới sẽ bị xóa sạch theo chính sách FR-06 / NFR-03. |
-| `error_code` | `TEXT` | `NOT NULL` | Mã lỗi chuẩn hóa phục vụ phân loại và hiển thị icon (ví dụ: `AUTH_EXPIRED`, `NETWORK_TIMEOUT`, `RATE_LIMITED_429`, `PARSE_FAILURE`, `CAPTCHA_CHALLENGE`). |
-| `error_message` | `TEXT` | `NOT NULL` | Thông điệp lỗi chi tiết thân thiện với người dùng (đã qua bộ lọc làm sạch, loại bỏ thông tin nhạy cảm). |
-| `raw_response_snippet` | `TEXT` | `NULL` | Trích đoạn phản hồi kỹ thuật từ Microsoft API response (tối đa 500 ký tự) phục vụ việc điều tra lỗi phức tạp. **Bắt buộc áp dụng thuật toán Masking loại bỏ mọi access token, refresh token và cookies.** |
-| `occurred_at` | `TEXT` | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Dấu thời gian phát sinh lỗi (UTC ISO-8601). |
-
+| Tên cột                | Kiểu SQLite | Ràng buộc (Constraints)                                    | Ý nghĩa nghiệp vụ & Quy tắc kỹ thuật                                                                                                                                                                      |
+| :--------------------- | :---------- | :--------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                   | `INTEGER`   | `PRIMARY KEY AUTOINCREMENT`                                | Khóa chính bản ghi lỗi.                                                                                                                                                                                   |
+| `batch_id`             | `INTEGER`   | `NOT NULL REFERENCES sync_batches(id) ON DELETE CASCADE`   | Tham chiếu tới phiên đồng bộ cha. Xóa batch tự động dọn dẹp lỗi tương ứng.                                                                                                                                |
+| `account_id`           | `INTEGER`   | `NOT NULL REFERENCES accounts(id) ON DELETE CASCADE`       | Tham chiếu tới tài khoản bị lỗi. Nếu tài khoản bị xóa khỏi ứng dụng, log lỗi liên đới sẽ bị xóa sạch theo chính sách FR-06 / NFR-03.                                                                      |
+| `error_code`           | `TEXT`      | `NOT NULL`                                                 | Mã lỗi chuẩn hóa phục vụ phân loại và hiển thị icon (ví dụ: `AUTH_EXPIRED`, `NETWORK_TIMEOUT`, `RATE_LIMITED_429`, `PARSE_FAILURE`, `CAPTCHA_CHALLENGE`).                                                 |
+| `error_message`        | `TEXT`      | `NOT NULL`                                                 | Thông điệp lỗi chi tiết thân thiện với người dùng (đã qua bộ lọc làm sạch, loại bỏ thông tin nhạy cảm).                                                                                                   |
+| `raw_response_snippet` | `TEXT`      | `NULL`                                                     | Trích đoạn phản hồi kỹ thuật từ Microsoft API response (tối đa 500 ký tự) phục vụ việc điều tra lỗi phức tạp. **Bắt buộc áp dụng thuật toán Masking loại bỏ mọi access token, refresh token và cookies.** |
+| `occurred_at`          | `TEXT`      | `NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))` | Dấu thời gian phát sinh lỗi (UTC ISO-8601).                                                                                                                                                               |
 
 ## 6. MÃ NGUỒN DDL SQLITE HOÀN CHỈNH (COMPLETE SQLITE DDL SPECIFICATION)
 
@@ -321,25 +321,27 @@ ON sync_account_errors(error_code);
 
 Dữ liệu lưu trữ trong SQLite được tầng ViewModel của ứng dụng ánh xạ thành trạng thái hiển thị trực quan (View State) cho người dùng theo bảng ma trận sau:
 
-| Trạng thái giao diện | Icon / Màu sắc | Điều kiện xác định từ trường CSDL | Hành vi UI tương ứng |
-| :--- | :--- | :--- | :--- |
-| **Chưa có dữ liệu (`NoData`)** | Dấu gạch `—`, Nhãn xám (Gray) | `balance_amount IS NULL` VÀ `last_sync_status != 'SYNCING'` | Cho phép nhấn nút "Đồng bộ" |
-| **Đang đồng bộ (`Syncing`)** | Spinner xoay, Nhãn xanh dương (Blue) | `last_sync_status = 'SYNCING'` (Runtime state trong phiên làm việc) | Vô hiệu hóa nút đồng bộ tài khoản này để tránh race conditions |
-| **Mới (`Fresh`)** | Số dư đầy đủ, Nhãn xanh lá (Green) | `balance_amount IS NOT NULL` VÀ `(strftime('%s','now') - strftime('%s', balance_updated_at)) < (freshness_hours * 3600)` | Hiển thị rõ số dư kèm đơn vị tiền tệ |
-| **Cũ (`Stale`)** | Số dư mờ, Nhãn vàng cam (Orange) | `balance_amount IS NOT NULL` VÀ `(strftime('%s','now') - strftime('%s', balance_updated_at)) >= (freshness_hours * 3600)` | Kèm tooltip thời gian cập nhật gần nhất |
-| **Cần xác thực lại (`NeedsReauth`)** | Biểu tượng khóa, Nhãn cam đậm | `auth_state = 'NEEDS_REAUTH'` | Hiển thị nút bấm nhanh: "Đăng nhập lại" |
-| **Lỗi truy xuất (`Error`)** | Biểu tượng cảnh báo, Nhãn đỏ (Red) | `balance_amount IS NULL` VÀ `last_sync_status = 'FAILED'` | Tooltip hiển thị `error_message` từ bản ghi lỗi gần nhất |
+| Trạng thái giao diện                 | Icon / Màu sắc                       | Điều kiện xác định từ trường CSDL                                                                                         | Hành vi UI tương ứng                                           |
+| :----------------------------------- | :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------- |
+| **Chưa có dữ liệu (`NoData`)**       | Dấu gạch `—`, Nhãn xám (Gray)        | `balance_amount IS NULL` VÀ `last_sync_status != 'SYNCING'`                                                               | Cho phép nhấn nút "Đồng bộ"                                    |
+| **Đang đồng bộ (`Syncing`)**         | Spinner xoay, Nhãn xanh dương (Blue) | `last_sync_status = 'SYNCING'` (Runtime state trong phiên làm việc)                                                       | Vô hiệu hóa nút đồng bộ tài khoản này để tránh race conditions |
+| **Mới (`Fresh`)**                    | Số dư đầy đủ, Nhãn xanh lá (Green)   | `balance_amount IS NOT NULL` VÀ `(strftime('%s','now') - strftime('%s', balance_updated_at)) < (freshness_hours * 3600)`  | Hiển thị rõ số dư kèm đơn vị tiền tệ                           |
+| **Cũ (`Stale`)**                     | Số dư mờ, Nhãn vàng cam (Orange)     | `balance_amount IS NOT NULL` VÀ `(strftime('%s','now') - strftime('%s', balance_updated_at)) >= (freshness_hours * 3600)` | Kèm tooltip thời gian cập nhật gần nhất                        |
+| **Cần xác thực lại (`NeedsReauth`)** | Biểu tượng khóa, Nhãn cam đậm        | `auth_state = 'NEEDS_REAUTH'`                                                                                             | Hiển thị nút bấm nhanh: "Đăng nhập lại"                        |
+| **Lỗi truy xuất (`Error`)**          | Biểu tượng cảnh báo, Nhãn đỏ (Red)   | `balance_amount IS NULL` VÀ `last_sync_status = 'FAILED'`                                                                 | Tooltip hiển thị `error_message` từ bản ghi lỗi gần nhất       |
 
 ---
 
 ## 8. ĐÁNH GIÁ KÍCH THƯỚC & PHÂN TÍCH TẢI ĐĨA (CAPACITY PLANNING)
 
 ### 8.1. Kích thước trung bình một bản ghi (Row Size Estimation)
+
 - Bảng `accounts`: ~350 - 500 bytes (tùy thuộc độ dài của `display_name`, `tags` và `encrypted_secret_blob`).
 - Bảng `sync_batches`: ~120 bytes / bản ghi.
 - Bảng `sync_account_errors`: ~200 - 300 bytes / bản ghi.
 
 ### 8.2. Ước tính dung lượng lưu trữ thực tế
+
 - **Working set 1.000 tài khoản ban đầu:**
   $$1.000 \times 500 \text{ bytes} \approx 500 \text{ KB}$$
 - **Dữ liệu log sau 100 phiên đồng bộ toàn bộ (giả định tỷ lệ lỗi mạng ngẫu nhiên 5%):**
@@ -358,7 +360,9 @@ Lịch sử biến động số dư và biểu đồ nằm ngoài schema MVP. N�
 ## 10. CHIẾN LƯỢC MIGRATION, BACKUP VÀ BẢO VỆ DỮ LIỆU
 
 ### 10.1. Cơ chế Quản lý Phiên bản Schema (Database Migration Strategy)
+
 Để đảm bảo ứng dụng khi phát hành các bản cập nhật trong tương lai không làm mất dữ liệu của người dùng:
+
 1. Sử dụng lệnh `PRAGMA user_version;` của SQLite để theo dõi phiên bản hiện tại của file database.
 2. Tại thời điểm khởi động ứng dụng (Application Startup):
    - Ứng dụng đọc `PRAGMA user_version;`.
@@ -367,18 +371,24 @@ Lịch sử biến động số dư và biểu đồ nằm ngoài schema MVP. N�
    - Nếu có bất kỳ lỗi nào xảy ra trong quá trình migration, transaction tự động `ROLLBACK;`, giữ nguyên trạng file CSDL cũ và thông báo an toàn tới người dùng.
 
 ### 10.2. Sao lưu nóng không khóa (Online Zero-Lock Backup)
+
 Ứng dụng sử dụng trực tiếp **SQLite Online Backup API** (`sqlite3_backup_*` thông qua wrapper Python `sqlite3.Connection.backup`):
+
 - Cho phép tạo bản sao lưu vật lý toàn vẹn của file `.db` ngay cả khi background thread đang tiến hành ghi đồng bộ.
 - Không gây khóa UI (non-blocking) và không xảy ra tình trạng đọc dở dang (dirty read).
 
 ### 10.3. Xuất dữ liệu di động an toàn (Safe Export / Sanitized JSON Export)
+
 Khi người dùng chọn tính năng "Xuất dữ liệu dự phòng" để chuyển đổi thiết bị:
+
 1. Ứng dụng trích xuất các trường: `identifier`, `display_name`, `note`, `tags`, `balance_amount`, `balance_currency`, `balance_updated_at`.
 2. **Tuyệt đối loại trừ trường `encrypted_secret_blob`:** Do bí mật được mã hóa bằng DPAPI gắn liền với tài khoản người dùng Windows cụ thể trên máy tính hiện tại, việc sao chép blob sang máy tính khác sẽ không thể giải mã và tiềm ẩn nguy cơ rò rỉ nếu file xuất ra không được bảo vệ.
 3. Người dùng khi nhập (import) file trên máy mới sẽ giữ nguyên được toàn bộ danh mục quản lý và số dư, chỉ cần thực hiện đăng nhập lại (`auth_state = 'NEEDS_REAUTH'`) để cấp quyền hoạt động trên máy mới.
 
 ### 10.4. Chính sách Dọn dẹp Dữ liệu Lỗi (Data Retention & Pruning)
+
 Để giữ kích thước file luôn gọn nhẹ qua nhiều năm:
+
 - Định kỳ vào ngày đầu tiên của mỗi tháng, hệ thống tự động xóa các bản ghi trong `sync_batches` cũ hơn 60 ngày:
   ```sql
   DELETE FROM sync_batches
