@@ -1,0 +1,53 @@
+name: CI Quality Gate
+
+on:
+  push:
+    branches: [ beta, stable ]
+  pull_request:
+    branches: [ beta, stable ]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test & Lint (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest ]
+        python-version: [ "3.12" ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          version: "latest"
+
+      - name: Setup Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Check code formatting (ruff)
+        run: uv run ruff format --check
+
+      - name: Lint checks (ruff)
+        run: uv run ruff check
+
+      - name: Type checking (mypy strict)
+        run: uv run mypy src/
+
+      - name: Run Test Suite & Coverage (pytest)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run pytest -v --cov=xbox_manager --cov-report=term-missing --cov-fail-under=80

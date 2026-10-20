@@ -1,0 +1,86 @@
+name: Release Windows Executable
+
+on:
+  push:
+    branches: [ stable ]
+    tags:
+      - 'v*.*.*'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Windows .exe & Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          version: "latest"
+
+      - name: Setup Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Quality Gates (Lint & Type Check)
+        run: |
+          uv run ruff check
+          uv run mypy src/
+
+      - name: Run Test Suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run pytest -v
+
+      - name: Build Windows Executable (PyInstaller)
+        run: |
+          uv run pyinstaller --noconfirm --clean --onefile --windowed `
+            --name "XboxAccountManager" `
+            --add-data "src/xbox_manager/infrastructure/db/schema.sql;xbox_manager/infrastructure/db" `
+            src/xbox_manager/__main__.py
+
+      - name: Determine Release Tag
+        id: release_tag
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          else
+            VERSION=$(uv run python -c "import xbox_manager; print(xbox_manager.__version__)")
+            TAG_NAME="v${VERSION}"
+          fi
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Build Artifact to Run
+        uses: actions/upload-artifact@v4
+        with:
+          name: XboxAccountManager-${{ steps.release_tag.outputs.tag_name }}
+          path: dist/XboxAccountManager.exe
+          if-no-files-found: error
+
+      - name: Create GitHub Release & Upload Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_tag.outputs.tag_name }}
+          name: Xbox Account Manager ${{ steps.release_tag.outputs.tag_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            dist/XboxAccountManager.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
