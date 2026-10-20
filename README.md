@@ -75,11 +75,13 @@ Xbox-Account-Manager/
 ## 3. Yêu cầu & Cài đặt (Setup)
 
 ### 3.1. Yêu cầu tiên quyết
+
 - **Hệ điều hành:** Windows 10 22H2 trở lên (hoặc Linux/macOS cho môi trường phát triển & kiểm thử).
 - **Python:** Phiên bản 3.12 trở lên.
 - **Trình quản lý gói:** Khuyến nghị sử dụng [uv](https://docs.astral.sh/uv/) để đạt tốc độ và tính nhất quán cao nhất.
 
 ### 3.2. Cài đặt môi trường ảo & dependencies
+
 Khởi tạo môi trường ảo và cài đặt toàn bộ gói phụ thuộc (bao gồm nhóm dev/test):
 
 ```bash
@@ -98,28 +100,34 @@ uv sync
 Tất cả các lệnh kiểm tra chất lượng mã nguồn và kiểm thử đều được cấu hình sẵn thông qua `uv run`:
 
 ### 4.1. Kiểm tra định dạng & Linter (`ruff`)
+
 ```bash
 uv run ruff check
 uv run ruff format --check
 ```
 
 ### 4.2. Kiểm tra kiểu tĩnh (`mypy` Strict Mode)
+
 ```bash
 uv run mypy src/
 ```
 
 ### 4.3. Chạy bộ kiểm thử tự động (`pytest`)
+
 Chạy toàn bộ 71+ bài kiểm thử đơn vị, kiểm thử tích hợp và kiểm toán an toàn dữ liệu log:
+
 ```bash
 uv run pytest -v
 ```
 
 Kiểm tra độ bao phủ mã nguồn (Code Coverage):
+
 ```bash
 uv run pytest --cov=xbox_manager
 ```
 
 Chạy riêng bài kiểm thử hiệu năng (Benchmark 1.000 tài khoản vào SQLite WAL):
+
 ```bash
 uv run pytest tests/perf/test_db_batch_insert_perf.py -v -s
 ```
@@ -133,4 +141,3 @@ Khởi chạy ứng dụng trực tiếp từ mã nguồn:
 ```bash
 uv run python -m xbox_manager
 ```
-*(Hiện tại tầng Presentation PySide6 đang trong lộ trình phát triển của các giai đoạn tiếp theo theo [INFRA_IMPLEMENTATION_PLAN.md](docs/INFRA_IMPLEMENTATION_PLAN.md)).*
