@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 1
+TARGET_SCHEMA_VERSION = 2
 
 
 def get_schema_version(conn: sqlite3.Connection) -> int:
@@ -43,6 +43,16 @@ def load_schema_ddl() -> str:
     return schema_path.read_text(encoding="utf-8")
 
 
+def get_account_columns(conn: sqlite3.Connection) -> set[str]:
+    """Return the set of column names currently defined on the accounts table."""
+    cursor = conn.cursor()
+    try:
+        cursor.execute("PRAGMA table_info(accounts);")
+        return {str(row[1]) for row in cursor.fetchall()}
+    finally:
+        cursor.close()
+
+
 def initialize_database(conn: sqlite3.Connection) -> None:
     """Initialize or upgrade database schema to TARGET_SCHEMA_VERSION."""
     current_version = get_schema_version(conn)
@@ -62,13 +72,32 @@ def initialize_database(conn: sqlite3.Connection) -> None:
         try:
             cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
             cursor.executescript(ddl_script)
-            cursor.execute("PRAGMA user_version = 1;")
+            cursor.execute("PRAGMA user_version = 2;")
             conn.commit()
         except sqlite3.Error as exc:
             with contextlib.suppress(sqlite3.Error):
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to initialize database schema from schema.sql",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+        current_version = TARGET_SCHEMA_VERSION
+
+    if current_version == 1:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            if "encrypted_password_blob" not in get_account_columns(conn):
+                cursor.execute("ALTER TABLE accounts ADD COLUMN encrypted_password_blob BLOB NULL;")
+            cursor.execute("PRAGMA user_version = 2;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 1 to version 2",
                 safe_details=str(exc),
             ) from exc
         finally:

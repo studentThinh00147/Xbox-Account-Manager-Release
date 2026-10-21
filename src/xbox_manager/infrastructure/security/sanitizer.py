@@ -10,11 +10,17 @@ _JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.]+")
 _COOKIE_PATTERN = re.compile(r"(?i)\b(Cookie|Set-Cookie):\s*[^\r\n]+")
 _PASSWORD_JSON_PATTERN = re.compile(
-    r'(?i)"(password|passwd|pwd|secret|client_secret)"\s*:\s*"[^"]*"'
+    r'(?i)(["\'](?:password|passwd|pwd|secret|client_secret)["\']\s*[:=]\s*)'
+    r'("[^"\r\n]*"|\'[^\'\r\n]*\'|[^&,\s}]+)',
+)
+_PASSWORD_KEY_VALUE_PATTERN = re.compile(
+    r"(?i)(\b(?:password|passwd|pwd|secret|client_secret)\s*[:=]\s*)"
+    r'("[^"\r\n]*"|\'[^\'\r\n]*\'|[^&,\s}]+)',
 )
 _QUERY_PARAM_PATTERN = re.compile(
     r"(?i)([?&](?:code|token|access_token|refresh_token|secret|password|client_secret)=)[^&\s]+"
 )
+_CREDENTIAL_PAIR_PATTERN = re.compile(r"(?i)([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}:)[^\s,;]+")
 
 
 def mask_email(email: str) -> str:
@@ -39,8 +45,10 @@ def mask_token_patterns(text: str) -> str:
     sanitized = _JWT_PATTERN.sub("[REDACTED_JWT]", text)
     sanitized = _BEARER_PATTERN.sub("Bearer [REDACTED_TOKEN]", sanitized)
     sanitized = _COOKIE_PATTERN.sub("Cookie: [REDACTED]", sanitized)
-    sanitized = _PASSWORD_JSON_PATTERN.sub(r'"\1": "[REDACTED]"', sanitized)
-    sanitized = _QUERY_PARAM_PATTERN.sub(r"\1[REDACTED]", sanitized)
+    sanitized = _CREDENTIAL_PAIR_PATTERN.sub(r"\1[REDACTED_PASSWORD]", sanitized)
+    sanitized = _PASSWORD_JSON_PATTERN.sub(r'\1"[REDACTED_PASSWORD]"', sanitized)
+    sanitized = _PASSWORD_KEY_VALUE_PATTERN.sub(r'\1"[REDACTED_PASSWORD]"', sanitized)
+    sanitized = _QUERY_PARAM_PATTERN.sub(r"\1[REDACTED_PASSWORD]", sanitized)
     return sanitized
 
 

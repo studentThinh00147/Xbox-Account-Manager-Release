@@ -44,9 +44,17 @@ Phân cấp gợi ý:
 ```text
 AppError
 ├── ValidationError
+│   ├── InvalidIdentifierError
+│   ├── InvalidPasswordError
+│   ├── AccountDuplicateError
+│   └── AccountLimitExceededError
 ├── PersistenceError
 │   ├── DatabaseUnavailableError
-│   └── DatabaseCorruptedError
+│   ├── DatabaseCorruptedError
+│   └── RecordNotFoundError
+├── SecurityError
+│   ├── EncryptionError
+│   └── DecryptionError
 ├── BalanceApiError
 │   ├── BalanceApiUnavailableError
 │   ├── AuthenticationError
@@ -102,15 +110,19 @@ Luồng lấy số dư được chốt cho MVP là Reverse Microsoft Login API �
 - Nếu cổng xác minh không đạt, đánh dấu tích hợp số dư tự động là Go/No-Go và không nghiệm thu chức năng này; không thay thế bằng một phương thức lấy số dư khác hoặc nhập CSV trong MVP.
 - Tách adapter Reverse Microsoft Login/Internal API khỏi UI và use case để giới hạn phạm vi thay đổi khi API đổi. Chi tiết interface/class placement thuộc [Architecture.md](Architecture.md).
 
-### 3.2. Token lifecycle và phiên xác thực
+### 3.2. Token & Password Lifecycle và Phiên Xác thực
 
-- Luồng xác thực MVP sử dụng Reverse Microsoft Login API theo mục 3.1, chỉ sau khi qua cổng xác minh. Người dùng tự hoàn tất các bước xác minh được dịch vụ yêu cầu.
-- Không nhận, lưu hoặc xử lý mật khẩu Microsoft trong ứng dụng. Không tự động điền mật khẩu, OTP, cookie hoặc CAPTCHA; không tự động đăng nhập hàng loạt.
-- Chỉ lưu credential/session token tối thiểu nếu API adapter được phê duyệt thực sự cần; token phải được bảo vệ DPAPI trước khi ghi xuống đĩa.
+- Luồng xác thực hỗ trợ tự động hóa đăng nhập (Automated Headless / API Login) hoặc xác thực lại qua Reverse Microsoft Login API.
+- Hỗ trợ lưu trữ thông tin đăng nhập gồm Email (identifier) và Mật khẩu (đã được mã hóa an toàn qua Windows DPAPI với scope `CurrentUser`) để background worker trích xuất session/token tự động khi cần lấy số dư.
+- **Nguyên tắc Just-In-Time (JIT) Decryption:** Mật khẩu chỉ được giải mã trong bộ nhớ RAM tạm thời của tiến trình Worker khi bắt đầu phiên đăng nhập. Sau khi nhận được token hoặc khi gặp lỗi, biến chứa plaintext password phải lập tức được giải phóng khỏi bộ nhớ để bộ thu gom rác (garbage collector) thu hồi.
+- **Tách bạch vòng đời Credential:**
+  - `encrypted_password_blob`: Là credential bền vững (durable), chỉ thay đổi khi người dùng chủ động đổi mật khẩu.
+  - `encrypted_secret_blob`: Là session token tạm thời (ephemeral), thay đổi liên tục theo phiên đăng nhập.
+  - Khi phiên hết hạn hoặc khi gọi `clear_auth_credentials`, hệ thống chỉ xóa `encrypted_secret_blob` và chuyển `auth_state = NOT_AUTHENTICATED`. Cột `encrypted_password_blob` được bảo toàn nguyên vẹn để cho phép tự động đăng nhập lại sau đó.
 - Token được gắn với account nội bộ, có scope/audience/purpose rõ và chỉ truyền đến host đã được allowlist. Không gửi bearer token tới host khác, redirect không tin cậy, log hoặc telemetry.
-- Không giả định refresh token có thể dùng cho internal endpoint. Chỉ refresh theo flow được tài liệu hóa/cho phép; khi token hết hạn hoặc bị từ chối, chuyển `NeedsReauth` và yêu cầu người dùng xác thực lại.
-- Sign-out/xóa account phải xóa session material được ứng dụng quản lý, cache liên quan và dữ liệu mã hóa tương ứng theo chính sách xóa của PRD.
-- Token không được xuất trong backup. Vì DPAPI `CurrentUser` gắn với Windows user/profile, backup chuyển máy không khôi phục session; người dùng cần xác thực lại.
+- Không giả định refresh token có thể dùng cho internal endpoint. Chỉ refresh theo flow được tài liệu hóa/cho phép; khi token hết hạn hoặc bị từ chối, chuyển `NeedsReauth` và yêu cầu xác thực lại.
+- Sign-out/xóa account phải xóa toàn bộ credential đã mã hóa (cả password blob và token blob), cache liên quan và dữ liệu tương ứng theo chính sách xóa của PRD.
+- Token và mật khẩu mã hóa không được xuất trong backup thô. Vì DPAPI `CurrentUser` gắn với Windows user/profile, backup chuyển máy khác sẽ không thể giải mã trực tiếp; cần cơ chế export/import có mật khẩu bảo vệ riêng.
 
 ### 3.3. Request policy và headers
 
@@ -133,12 +145,12 @@ Luồng lấy số dư được chốt cho MVP là Reverse Microsoft Login API �
 
 ### 4.1. DPAPI và lưu trữ bí mật
 
-- Windows DPAPI là yêu cầu cho token/credential lưu cục bộ; dùng scope `CurrentUser` để ràng buộc với Windows user hiện hành. Có thể dùng `win32crypt`, `keyring` với DPAPI backend hoặc native wrapper đã được đánh giá.
-- Chọn một adapter `SecretStore` để phần nghiệp vụ không phụ thuộc thư viện mã hóa cụ thể. Adapter phải xác thực lỗi decrypt, phiên bản payload và trường hợp profile Windows không khả dụng.
+- Windows DPAPI là yêu cầu bắt buộc cho cả session token (`encrypted_secret_blob`) và mật khẩu tài khoản (`encrypted_password_blob`) khi lưu trữ cục bộ; dùng scope `CurrentUser` để ràng buộc mật thiết với Windows user hiện hành.
+- Chọn một adapter `SecretStore` theo `SecretStoreProtocol` để phần nghiệp vụ không phụ thuộc trực tiếp vào Windows ctypes hoặc thư viện cụ thể. Adapter phải xác thực lỗi decrypt, phiên bản payload và trường hợp profile Windows không khả dụng.
 - Không coi base64, obfuscation, biến môi trường hay file cấu hình là mã hóa.
-- **Zero plaintext password:** ứng dụng không lưu mật khẩu trong DB, file, keyring, crash dump có chủ đích, log hoặc telemetry; luồng login được thực hiện trên thành phần xác thực phù hợp.
-- Token plaintext chỉ tồn tại trong bộ nhớ ngắn nhất cần thiết; tránh copy không cần thiết, repr/debug output, exception formatting và dump biến. Python không đảm bảo zeroization tuyệt đối do immutable strings/garbage collector; giảm thời gian sống và không tuyên bố xóa bộ nhớ an toàn tuyệt đối.
-- DPAPI không mã hóa toàn bộ SQLite. Nếu cần bảo vệ DB khi file bị sao chép, phải có quyết định riêng về SQLCipher hoặc giải pháp tương đương; không đưa token vào DB nếu chưa có lớp bảo vệ.
+- **Zero plaintext password in storage:** Tuyệt đối không lưu mật khẩu ở dạng plaintext trong CSDL SQLite, file, keyring, crash dump, log hoặc telemetry.
+- Mật khẩu và token plaintext chỉ tồn tại trong bộ nhớ ngắn nhất cần thiết (JIT lifetime). Tránh copy không cần thiết, cấm hoàn toàn `repr`/debug output chứa mật khẩu, exception formatting và dump biến.
+- DPAPI không mã hóa toàn bộ file SQLite. File database bảo vệ dữ liệu nhạy cảm bằng cách chỉ ghi các trường BLOB đã mã hóa qua DPAPI. Mọi trường thông tin khác (email, display name, balance, sync status) duy trì ở dạng rõ để tối ưu tốc độ lập chỉ mục và tìm kiếm.
 
 ### 4.2. LocalAppData isolation
 
@@ -192,20 +204,26 @@ Trạng thái cần được cập nhật nguyên tử sau khi kết thúc từn
 
 ## 7. Safe Logging
 
-### 7.1. Quy tắc log
+### 7.1. Quy tắc log & Data Sanitizer
 
 - Log rolling file cục bộ; chỉ ghi dữ liệu tối thiểu: timestamp UTC, batch ID, account internal ID, kết quả, error code, thời lượng và version ứng dụng.
-- Mask định danh trước khi log, ví dụ `ab***@outlook.com`; ưu tiên internal ID thay cho email. Không log identifier đầy đủ nếu không có nhu cầu hỗ trợ được phê duyệt.
+- Mask định danh email trước khi log, ví dụ `ab***@outlook.com`; ưu tiên internal ID thay cho email. Không log identifier đầy đủ nếu không có nhu cầu hỗ trợ được phê duyệt.
 - Cấm tuyệt đối log password, OTP/MFA code, token/access/refresh token, Xbox auth ticket, cookie, `Authorization` header, CSRF value, request/response body chứa bí mật hoặc URL query có credential.
+- **Quy tắc Sanitizer bắt buộc:** Bộ lọc `mask_token_patterns` và `SafeLogFilter` phải triệt tiêu 100% các định dạng nhạy cảm trước khi bản ghi xuất ra console hoặc ghi xuống đĩa:
+  - Cặp credential: `email:password` -> `email:[REDACTED_PASSWORD]`.
+  - JSON & Key-Value: `"password": "..."`, `'pwd'='...'` -> `[REDACTED_PASSWORD]`.
+  - Query parameters: `?password=...`, `?token=...` -> `[REDACTED_PASSWORD]`.
+  - Header & Token: `Bearer ...`, `Cookie: ...`, `JWT tokens` -> `[REDACTED_TOKEN]`.
+- Lọc cả nội dung lỗi ngoại lệ (`record.exc_info` và `record.stack_info`) thông qua formatter để ngăn chặn việc exception message vô tình làm lộ mật khẩu hoặc token.
 - Không dump object request/session theo repr; không bật HTTP debug logging trong release.
-- Error message từ API adapter/server phải được sanitize, giới hạn độ dài, loại URL/query và chuỗi có dạng token/cookie trước khi ghi.
-- Có rotation theo dung lượng/thời gian và retention cấu hình; file log nằm trong LocalAppData, không đính kèm tự động vào telemetry.
-- Dùng `logging` chuẩn của Python; có thể bổ sung handler nếu cần nhưng không để logger làm thay đổi hợp đồng dữ liệu/logging.
+- Error message từ API adapter/server phải được sanitize, giới hạn độ dài (mặc định 500 ký tự) trước khi ghi.
+- Có rotation theo dung lượng (5 MB/file, tối đa 5 file backup) và retention cấu hình; file log nằm trong LocalAppData, không đính kèm tự động vào telemetry.
+- Dùng `logging` chuẩn của Python tích hợp `SafeLogFilter` tự động redacting mọi record.
 
 ### 7.2. Audit log tests
 
-- Unit test cho masking email, lọc header nhạy cảm, token/cookie patterns, exception sanitization và giới hạn body/error length.
-- Integration test chạy mock response chứa marker token/cookie giả, sau đó quét toàn bộ log artifact để đảm bảo marker không xuất hiện.
+- Unit test cho masking email, lọc header nhạy cảm, token/cookie patterns, định dạng `email:password`, JSON password, exception sanitization và giới hạn body/error length.
+- Integration test `TestSafeLoggingAudit` bơm dữ liệu nhạy cảm (JWT, Bearer, Cookie, Password plaintext, URL code) vào logger ở mọi cấp độ (DEBUG, INFO, WARNING, ERROR), flush xuống đĩa và quét kiểm tra toàn bộ file log vật lý đảm bảo không chứa bất kỳ secret nào.
 - Test cả success, timeout, 401/403, 429, CAPTCHA/MFA, parse error, DB error và cancellation.
 - Nếu test phát hiện secret, build/test pipeline phải fail; không chỉ ghi cảnh báo.
 

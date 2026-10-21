@@ -1,0 +1,262 @@
+"""Account management use cases and business validation."""
+
+import logging
+
+from xbox_manager.core.entities import (
+    UNSET,
+    Account,
+    AccountBatchItemDTO,
+    AccountCreateDTO,
+    AccountFilterDTO,
+    AccountListItemDTO,
+    AccountPageDTO,
+    AccountUpdateDTO,
+)
+from xbox_manager.core.exceptions import (
+    AccountDuplicateError,
+    AccountLimitExceededError,
+    InvalidIdentifierError,
+    InvalidPasswordError,
+    RecordNotFoundError,
+    ValidationError,
+)
+from xbox_manager.core.protocols import AccountRepositoryProtocol, SecretStoreProtocol
+from xbox_manager.core.value_objects import AccountSortField, AuthState, SyncStatus
+from xbox_manager.infrastructure.security.sanitizer import mask_email
+
+MAX_ACCOUNT_LIMIT = 50_000
+MAX_PASSWORD_LENGTH = 1024
+MAX_IDENTIFIER_LENGTH = 255
+MAX_DISPLAY_NAME_LENGTH = 255
+MAX_NOTE_LENGTH = 5000
+MAX_TAGS_LENGTH = 1000
+
+
+class AccountService:
+    """Coordinate account CRUD, credential protection, and safe audit logging."""
+
+    def __init__(
+        self,
+        repository: AccountRepositoryProtocol,
+        secret_store: SecretStoreProtocol,
+    ) -> None:
+        self._repo = repository
+        self._secret_store = secret_store
+        self._logger = logging.getLogger("xbox_manager.accounts")
+
+    def create_account(self, dto: AccountCreateDTO) -> Account:
+        """Validate and persist a new account with secure default state."""
+        identifier = dto.identifier.strip().lower()
+        if not identifier or len(identifier) > MAX_IDENTIFIER_LENGTH or "@" not in identifier:
+            raise InvalidIdentifierError("Account identifier is empty or invalid.")
+        self._validate_fields(dto.display_name, dto.note, dto.tags)
+        encrypted_password_blob = (
+            self._encrypt_password(dto.password) if dto.password is not None else None
+        )
+        if self._repo.count_accounts() >= MAX_ACCOUNT_LIMIT:
+            raise AccountLimitExceededError("The maximum of 50000 accounts has been reached.")
+        if self._repo.exists_by_identifier(identifier):
+            raise AccountDuplicateError("An account with this identifier already exists.")
+        account = Account(
+            identifier=identifier,
+            display_name=dto.display_name,
+            note=dto.note,
+            tags=dto.tags,
+            balance_amount=None,
+            balance_currency=None,
+            auth_state=AuthState.NOT_AUTHENTICATED,
+            encrypted_password_blob=encrypted_password_blob,
+            last_sync_status=SyncStatus.IDLE,
+        )
+        created_account = self._repo.create(account)
+        self._logger.info(
+            "Created account %s (has_password=%s)",
+            mask_email(created_account.identifier),
+            bool(dto.password),
+        )
+        return created_account
+
+    def get_account(self, account_id: int) -> Account:
+        """Return an account by ID or raise a not-found error."""
+        account = self._repo.get_by_id(account_id)
+        if account is None:
+            raise RecordNotFoundError(f"Account with id {account_id} not found.")
+        return account
+
+    def get_by_identifier(self, identifier: str) -> Account | None:
+        """Find an account by a normalized identifier."""
+        return self._repo.get_by_identifier(identifier.strip().lower())
+
+    def list_accounts(self) -> list[Account]:
+        """Return all accounts in repository order."""
+        return self._repo.list_all()
+
+    def search_accounts(self, filter_dto: AccountFilterDTO) -> list[Account]:
+        """Search and filter accounts using repository query support."""
+        return self._repo.search_and_filter(filter_dto)
+
+    def search_accounts_page(
+        self,
+        filter_dto: AccountFilterDTO,
+        offset: int = 0,
+        limit: int = 100,
+        sort_field: AccountSortField = AccountSortField.ID,
+        sort_desc: bool = False,
+    ) -> AccountPageDTO[AccountListItemDTO]:
+        safe_offset = max(0, offset)
+        safe_limit = max(1, min(limit, 1000))
+        total = self._repo.count_and_filter(filter_dto)
+        items = self._repo.search_and_filter_rows(
+            filter_dto, safe_offset, safe_limit, sort_field, sort_desc
+        )
+        return AccountPageDTO(items, total, safe_offset, safe_limit)
+
+    def count_accounts(self, filter_dto: AccountFilterDTO | None = None) -> int:
+        return (
+            self._repo.count_accounts()
+            if filter_dto is None
+            else self._repo.count_and_filter(filter_dto)
+        )
+
+    def update_account_info(self, account_id: int, dto: AccountUpdateDTO) -> Account:
+        """Update user-managed fields while preserving system-managed fields."""
+        existing = self.get_account(account_id)
+        display_name = existing.display_name if dto.display_name is UNSET else dto.display_name
+        note = existing.note if dto.note is UNSET else dto.note
+        tags = existing.tags if dto.tags is UNSET else dto.tags
+        self._validate_fields(display_name, note, tags)
+        password_blob = (
+            self._encrypt_password(dto.password)
+            if dto.password is not UNSET and dto.password is not None
+            else None
+        )
+        if not self._repo.update_profile(account_id, display_name, note, tags):
+            raise RecordNotFoundError(f"Account with id {account_id} not found.")
+        if dto.password is not UNSET:
+            self._repo.update_password_blob(account_id, password_blob)
+        updated_account = self.get_account(account_id)
+        self._logger.info("Updated account %s", mask_email(updated_account.identifier))
+        return updated_account
+
+    def delete_account(self, account_id: int) -> bool:
+        """Delete an account and its encrypted credentials."""
+        account = self.get_account(account_id)
+        self._repo.delete(account_id)
+        self._logger.info("Deleted account %s", mask_email(account.identifier))
+        return True
+
+    def delete_accounts_bulk(self, account_ids: list[int]) -> int:
+        """Delete distinct positive account IDs in one repository transaction."""
+        valid_ids = list(dict.fromkeys(account_id for account_id in account_ids if account_id > 0))
+        if not valid_ids:
+            return 0
+        return self._repo.delete_bulk(valid_ids)
+
+    def update_auth_credentials(self, account_id: int, token_bytes: bytes) -> Account:
+        """Encrypt and persist authentication credentials for an account."""
+        if not token_bytes:
+            raise ValidationError("Authentication credentials must not be empty.")
+        account = self.get_account(account_id)
+        self._repo.update_auth_credentials(
+            account_id, self._secret_store.encrypt(token_bytes), AuthState.AUTHENTICATED
+        )
+        updated_account = self.get_account(account_id)
+        self._logger.info("Updated credentials for account %s", mask_email(account.identifier))
+        return updated_account
+
+    def update_account_password(self, account_id: int, new_password: str) -> Account:
+        """Encrypt and save a replacement password while preserving token state."""
+        encrypted_password_blob = self._encrypt_password(new_password)
+        self._repo.update_password_blob(account_id, encrypted_password_blob)
+        return self.get_account(account_id)
+
+    def clear_account_password(self, account_id: int) -> Account:
+        account = self.get_account(account_id)
+        if not self._repo.clear_password_blob(account_id):
+            raise RecordNotFoundError(f"Account with id {account_id} not found.")
+        self._logger.info("Cleared password for account %s", mask_email(account.identifier))
+        return self.get_account(account_id)
+
+    def get_account_password(self, account_id: int) -> str | None:
+        """Decrypt the password for one account when an authentication worker needs it."""
+        account = self.get_account(account_id)
+        if account.encrypted_password_blob is None:
+            return None
+        return self._secret_store.decrypt(account.encrypted_password_blob).decode("utf-8")
+
+    def import_accounts_bulk(
+        self,
+        batch_dtos: list[AccountBatchItemDTO],
+    ) -> tuple[int, int, list[str]]:
+        """Validate, encrypt, and insert a batch of accounts in one repository call."""
+        existing_identifiers = set(self._repo.list_identifiers())
+        seen_identifiers: set[str] = set()
+        accounts_to_create: list[Account] = []
+        duplicate_count = 0
+        validation_errors: list[str] = []
+        for index, dto in enumerate(batch_dtos, start=1):
+            identifier = dto.identifier.strip().lower()
+            try:
+                if (
+                    not identifier
+                    or len(identifier) > MAX_IDENTIFIER_LENGTH
+                    or "@" not in identifier
+                ):
+                    raise InvalidIdentifierError("Account identifier is empty or invalid.")
+                self._validate_fields(dto.display_name, dto.note, dto.tags)
+                encrypted_password_blob = (
+                    self._encrypt_password(dto.password) if dto.password is not None else None
+                )
+            except ValidationError as exc:
+                validation_errors.append(f"Row {index}: {exc.message}")
+                continue
+            if identifier in existing_identifiers or identifier in seen_identifiers:
+                duplicate_count += 1
+                continue
+            seen_identifiers.add(identifier)
+            accounts_to_create.append(
+                Account(
+                    identifier=identifier,
+                    display_name=dto.display_name,
+                    note=dto.note,
+                    tags=dto.tags,
+                    encrypted_password_blob=encrypted_password_blob,
+                    balance_amount=None,
+                    balance_currency=None,
+                    auth_state=AuthState.NOT_AUTHENTICATED,
+                    last_sync_status=SyncStatus.IDLE,
+                )
+            )
+        if self._repo.count_accounts() + len(accounts_to_create) > MAX_ACCOUNT_LIMIT:
+            raise AccountLimitExceededError("The maximum of 50000 accounts has been reached.")
+        inserted_count, skipped_count = self._repo.create_bulk_ignore_duplicates(accounts_to_create)
+        duplicate_count += skipped_count
+        return inserted_count, duplicate_count, validation_errors
+
+    def clear_auth_credentials(self, account_id: int) -> Account:
+        """Remove encrypted credentials and mark the account unauthenticated."""
+        account = self.get_account(account_id)
+        self._repo.clear_auth_credentials(account_id)
+        updated_account = self.get_account(account_id)
+        self._logger.info("Cleared credentials for account %s", mask_email(account.identifier))
+        return updated_account
+
+    def _encrypt_password(self, password: str) -> bytes:
+        if not password.strip() or len(password) > MAX_PASSWORD_LENGTH:
+            raise InvalidPasswordError(
+                "Password must not be empty and must not exceed 1024 characters."
+            )
+        return self._secret_store.encrypt(password.encode("utf-8"))
+
+    @staticmethod
+    def _validate_fields(
+        display_name: str | None,
+        note: str | None,
+        tags: str | None,
+    ) -> None:
+        if display_name is not None and len(display_name) > MAX_DISPLAY_NAME_LENGTH:
+            raise ValidationError("Display name exceeds the maximum length of 255 characters.")
+        if note is not None and len(note) > MAX_NOTE_LENGTH:
+            raise ValidationError("Note exceeds the maximum length of 5000 characters.")
+        if tags is not None and len(tags) > MAX_TAGS_LENGTH:
+            raise ValidationError("Tags exceed the maximum length of 1000 characters.")

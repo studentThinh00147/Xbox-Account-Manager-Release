@@ -3,10 +3,10 @@
 ## Dự án: Xbox Account Manager (Windows Desktop)
 
 **Tài liệu tham chiếu chuẩn kỹ thuật (Architecture Reference Baseline)**
-_Phiên bản:_ 1.0.0
+_Phiên bản:_ 2.0.0
 _Trạng thái:_ Phê duyệt kiến trúc (Architecture Approved)
 _Hệ quản trị CSDL:_ SQLite 3 (WAL Mode)
-_Mục tiêu tải MVP:_ Tối đa 1.000 tài khoản cục bộ
+_Mục tiêu tải:_ Quy mô lớn 30.000+ tài khoản cục bộ (Enterprise-Scale)
 
 ---
 
@@ -14,7 +14,7 @@ _Mục tiêu tải MVP:_ Tối đa 1.000 tài khoản cục bộ
 
 Xbox Account Manager là ứng dụng desktop chạy hoàn toàn cục bộ (local-first desktop app) trên hệ điều hành Windows, không phụ thuộc vào máy chủ trung gian (backend-less). Cơ sở dữ liệu SQLite được nhúng trực tiếp vào tiến trình ứng dụng. Do đó, thiết kế CSDL phải đảm bảo 4 trụ cột cốt lõi:
 
-1. **Hiệu năng I/O tối ưu (Minimal Write Amplification):** Hạn chế tối đa số lượng I/O disk writes khi thực hiện đồng bộ hàng loạt (Batch Sync) hàng trăm đến 1.000 tài khoản.
+1. **Hiệu năng I/O tối ưu (Minimal Write Amplification):** Hạn chế tối đa số lượng I/O disk writes khi thực hiện nạp dữ liệu hàng loạt (Bulk Import) và đồng bộ (Batch Sync) từ hàng nghìn đến 30.000+ tài khoản thông qua batch transactions (`executemany`).
 2. **Cân đối thực dụng giữa 3NF và Denormalization (Pragmatic Normalization):** Giữ chuẩn 3NF ở các mối quan hệ nghiệp vụ chính, nhưng phi chuẩn hóa (denormalize) các thuộc tính biến động thường xuyên nhưng chỉ cần giá trị mới nhất (như số dư tài khoản) trực tiếp vào bảng cha để giảm thiểu phép JOIN và tránh ghi bản ghi mồ côi thừa thãi.
 3. **Mô hình Ghi log Master-Detail tinh gọn (Master-Detail / Error-Only Sync Log):** Không ghi log phân tán cho từng tài khoản thành công; chỉ ghi phiên tổng thể (`sync_batches`) và chi tiết tài khoản lỗi (`sync_account_errors`). Mô hình này giúp kích thước file CSDL không bị phình to (database bloat) sau thời gian dài sử dụng.
 4. **Toàn vẹn dữ liệu & Khả năng phục hồi (Data Integrity & Crash Resilience):** Tận dụng tối đa chế độ ghi nhật ký Write-Ahead Logging (WAL) kết hợp kiểm tra ràng buộc mức engine (CHECK constraints, Foreign Keys CASCADE, Unique normalization).
@@ -23,9 +23,14 @@ Xbox Account Manager là ứng dụng desktop chạy hoàn toàn cục bộ (loc
 
 ## 2. QUYẾT ĐỊNH MÔ HÌNH DỮ LIỆU
 
-Schema MVP gồm đúng ba bảng: `accounts`, `sync_batches` và `sync_account_errors`. Các cột số dư mới nhất (`balance_amount`, `balance_currency`, `balance_updated_at`, `balance_source`) nằm trực tiếp trong `accounts`; mỗi lần đồng bộ cập nhật một dòng tài khoản. `sync_batches` lưu tổng kết từng phiên, còn `sync_account_errors` chỉ lưu chi tiết lỗi theo tài khoản. Thành công được thể hiện bằng số đếm của batch và trạng thái/số dư hiện tại trong `accounts`.
+Schema Version 2 gồm ba bảng chính: `accounts`, `sync_batches` và `sync_account_errors`.
+- Bảng `accounts`: Lưu trữ định danh, thông tin hiển thị, thông tin bảo mật mã hóa và trạng thái số dư mới nhất. Hỗ trợ hai trường BLOB mã hóa riêng biệt qua Windows DPAPI:
+  + `encrypted_secret_blob`: Lưu session/refresh tokens hoặc auth cookies tạm thời. Khi token hết hạn hoặc gọi `clear_auth_credentials()`, trường này bị xóa về `NULL`.
+  + `encrypted_password_blob`: Lưu mật khẩu tài khoản được mã hóa bằng Windows DPAPI (`CurrentUser` scope) nhằm phục vụ headless auto-login quy mô lớn (30.000+ tài khoản). Trường này bền vững và không bị xóa khi session token hết hạn.
+- Bảng `sync_batches`: Lưu trữ tổng kết phiên đồng bộ (trigger type, thống kê số lượng thành công, lỗi, hủy, thời gian chạy).
+- Bảng `sync_account_errors`: Chỉ ghi nhận lỗi chi tiết của các tài khoản thất bại trong batch.
 
-Thiết kế này phù hợp yêu cầu MVP chỉ cần số dư gần nhất, truy vấn danh sách không cần join và lịch sử lỗi có thể dọn theo batch. Cấu trúc schema không bao gồm bảng cấu hình riêng; thiết lập giao diện/runtime thuộc cấu hình ứng dụng. Lưu lịch sử biến động số dư nằm ngoài MVP và cần quyết định schema riêng khi có yêu cầu sản phẩm.
+Thiết kế này tối ưu hóa việc truy vấn danh sách mà không cần JOIN phức tạp, cho phép UI ảo hóa phân trang (`LIMIT ? OFFSET ?`), hỗ trợ import hàng loạt tốc độ cao và tự động hóa chu kỳ đăng nhập trích xuất token. Cấu trúc schema không bao gồm bảng cấu hình riêng; thiết lập giao diện/runtime thuộc cấu hình ứng dụng. Lưu lịch sử biến động số dư nằm ngoài phạm vi hiện tại và sẽ được thiết kế riêng nếu có yêu cầu.
 
 ## 3. CẤU HÌNH RUNTIME SQLITE CHUẨN (SQLITE PRAGMAS CONFIGURATION)
 
@@ -52,7 +57,7 @@ PRAGMA busy_timeout = 5000;
 
 -- 5. Cấu hình bộ nhớ đệm trang (Cache Size):
 -- Đặt giá trị âm -64000 tương đương 64 MB RAM cache (mỗi page 1024 bytes).
--- Bộ nhớ này đủ để nạp toàn bộ working set tối đa 1.000 accounts MVP vào thẳng RAM, truy vấn tức thì.
+-- Bộ nhớ này đủ để nạp toàn bộ working set 30.000+ accounts vào thẳng RAM, truy vấn tức thì.
 PRAGMA cache_size = -64000;
 
 -- 6. Lưu trữ bảng tạm và index tạm thời trong RAM:
@@ -76,7 +81,8 @@ PRAGMA encoding = 'UTF-8';
 |     note                   TEXT NULL                                              |
 |     tags                   TEXT NULL (Comma-separated tags for filtering)         |
 |     auth_state             TEXT NOT NULL ('NOT_AUTHENTICATED','AUTHENTICATED',...) |
-|     encrypted_secret_blob  BLOB NULL (Windows DPAPI encrypted token)              |
+|     encrypted_secret_blob  BLOB NULL (Windows DPAPI encrypted session/refresh token) |
+|     encrypted_password_blob BLOB NULL (Windows DPAPI encrypted account password)     |
 |     balance_amount         REAL NULL (NULL = No Data, strictly never auto-zero)  |
 |     balance_currency       TEXT NULL (ISO-4217: USD, VND, EUR, etc.)              |
 |     balance_updated_at     TEXT NULL (ISO-8601 UTC)                               |
@@ -137,9 +143,10 @@ Bảng trung tâm lưu trữ thông tin nhận dạng, cấu hình, dữ liệu 
 | `display_name`          | `TEXT`      | `NULL`                                                                                                              | Tên hiển thị người dùng hoặc Gamertag Xbox. Có thể rỗng nếu chưa truy xuất được.                                                                                                             |
 | `note`                  | `TEXT`      | `NULL`                                                                                                              | Ghi chú cá nhân do người dùng nhập.                                                                                                                                                          |
 | `tags`                  | `TEXT`      | `NULL`                                                                                                              | Danh sách nhãn phân nhóm, lưu dưới dạng chuỗi phân tách bởi dấu phẩy (ví dụ: `GroupA,VIP,US`) hoặc chuỗi JSON thô, phục vụ tìm kiếm và lọc danh mục.                                         |
-| `auth_state`            | `TEXT`      | `NOT NULL DEFAULT 'NOT_AUTHENTICATED' CHECK (auth_state IN ('NOT_AUTHENTICATED', 'AUTHENTICATED', 'NEEDS_REAUTH'))` | Trạng thái xác thực của tài khoản: <br>- `NOT_AUTHENTICATED`: Chưa đăng nhập.<br>- `AUTHENTICATED`: Đang có phiên token hợp lệ.<br>- `NEEDS_REAUTH`: Phiên hết hạn/bị từ chối bởi Microsoft. |
-| `encrypted_secret_blob` | `BLOB`      | `NULL`                                                                                                              | Chứa refresh token / auth cookies đã được mã hóa bằng **Windows Data Protection API (DPAPI)** với phạm vi `CurrentUser`. Tuyệt đối không lưu mật khẩu hay token dạng plain-text.             |
-| `balance_amount`        | `REAL`      | `NULL`                                                                                                              | Số dư tài khoản hợp lệ gần nhất. Giá trị `NULL` đại diện cho "Chưa có dữ liệu" (NoData). Tuyệt đối **không tự suy diễn thành 0.00**.                                                         |
+| `auth_state`              | `TEXT`      | `NOT NULL DEFAULT 'NOT_AUTHENTICATED' CHECK (auth_state IN ('NOT_AUTHENTICATED', 'AUTHENTICATED', 'NEEDS_REAUTH'))` | Trạng thái xác thực của tài khoản: <br>- `NOT_AUTHENTICATED`: Chưa đăng nhập.<br>- `AUTHENTICATED`: Đang có phiên token hợp lệ.<br>- `NEEDS_REAUTH`: Phiên hết hạn/bị từ chối bởi Microsoft. |
+| `encrypted_secret_blob`   | `BLOB`      | `NULL`                                                                                                              | Chứa refresh token / auth cookies tạm thời đã được mã hóa bằng **Windows Data Protection API (DPAPI)** với phạm vi `CurrentUser`. Bị xóa khi token hết hạn hoặc gọi `clear_auth_credentials()`. |
+| `encrypted_password_blob` | `BLOB`      | `NULL`                                                                                                              | Mật khẩu tài khoản Microsoft đã được mã hóa bằng **Windows DPAPI** (`CurrentUser` scope) phục vụ automated login. Không bao giờ lưu plaintext; giữ nguyên khi session token hết hạn.            |
+| `balance_amount`          | `REAL`      | `NULL`                                                                                                              | Số dư tài khoản hợp lệ gần nhất. Giá trị `NULL` đại diện cho "Chưa có dữ liệu" (NoData). Tuyệt đối **không tự suy diễn thành 0.00**.                                                         |
 | `balance_currency`      | `TEXT`      | `NULL CHECK (balance_currency IS NULL OR length(balance_currency) = 3)`                                             | Mã tiền tệ chuẩn ISO-4217 gồm 3 ký tự (ví dụ: `USD`, `VND`, `EUR`, `BRL`).                                                                                                                   |
 | `balance_updated_at`    | `TEXT`      | `NULL`                                                                                                              | Thời điểm UTC lấy số dư thành công gần nhất theo định dạng ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`). Dùng để tính toán trạng thái `Fresh` (< 24h) hoặc `Stale` (≥ 24h).                             |
 | `balance_source`        | `TEXT`      | `NULL CHECK (balance_source IS NULL OR balance_source IN ('REVERSE_MS_LOGIN_INTERNAL_API'))`                        | Phương thức trích xuất số dư: <br>- `REVERSE_MS_LOGIN_INTERNAL_API`: Reverse Microsoft Login API để xác thực và Internal Microsoft/Xbox API để lấy số dư.                                    |
@@ -204,6 +211,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     tags                    TEXT NULL,
     auth_state              TEXT NOT NULL DEFAULT 'NOT_AUTHENTICATED',
     encrypted_secret_blob   BLOB NULL,
+    encrypted_password_blob BLOB NULL,
     balance_amount          REAL NULL,
     balance_currency        TEXT NULL,
     balance_updated_at      TEXT NULL,
@@ -336,18 +344,20 @@ Dữ liệu lưu trữ trong SQLite được tầng ViewModel của ứng dụng
 
 ### 8.1. Kích thước trung bình một bản ghi (Row Size Estimation)
 
-- Bảng `accounts`: ~350 - 500 bytes (tùy thuộc độ dài của `display_name`, `tags` và `encrypted_secret_blob`).
+- Bảng `accounts`: ~550 - 750 bytes (bao gồm `display_name`, `tags`, `encrypted_secret_blob` ~150-250 bytes và `encrypted_password_blob` ~200-300 bytes DPAPI blob).
 - Bảng `sync_batches`: ~120 bytes / bản ghi.
 - Bảng `sync_account_errors`: ~200 - 300 bytes / bản ghi.
 
 ### 8.2. Ước tính dung lượng lưu trữ thực tế
 
-- **Working set 1.000 tài khoản ban đầu:**
-  $$1.000 \times 500 \text{ bytes} \approx 500 \text{ KB}$$
+- **Quy mô 1.000 tài khoản:**
+  $$1.000 \times 700 \text{ bytes} \approx 700 \text{ KB}$$
+- **Quy mô lớn 30.000 tài khoản:**
+  $$30.000 \times 700 \text{ bytes} \approx 21 \text{ MB}$$
 - **Dữ liệu log sau 100 phiên đồng bộ toàn bộ (giả định tỷ lệ lỗi mạng ngẫu nhiên 5%):**
   $$100 \text{ batches} \times 120 \text{ bytes} = 12 \text{ KB}$$
   $$100 \text{ batches} \times 50 \text{ lỗi} \times 250 \text{ bytes} = 1.25 \text{ MB}$$
-- **Tổng dung lượng CSDL sau nhiều tháng hoạt động:** Thường nằm trong khoảng **< 5 MB** đến **10 MB** (đã bao gồm dung lượng B-Tree Index và WAL file). Kích thước này hoàn toàn nằm trọn trong RAM cache (64 MB), đảm bảo thời gian truy vấn danh sách, lọc và tìm kiếm luôn đạt **dưới 10ms**, vượt xa chỉ tiêu NFR-01 (≤ 300ms).
+- **Tổng dung lượng CSDL ở quy mô 30.000 tài khoản sau nhiều tháng hoạt động:** Thường nằm trong khoảng **~25 MB - 35 MB** (đã bao gồm dung lượng B-Tree Index và WAL file). Kích thước này hoàn toàn nằm trọn trong RAM cache (64 MB: `PRAGMA cache_size = -64000`), đảm bảo thời gian truy vấn danh sách, phân trang ảo hóa (`LIMIT ? OFFSET ?`), lọc và tìm kiếm luôn đạt **dưới 10ms**, vượt xa chỉ tiêu NFR-01 (≤ 300ms).
 
 ---
 
@@ -363,11 +373,17 @@ Lịch sử biến động số dư và biểu đồ nằm ngoài schema MVP. N�
 
 Để đảm bảo ứng dụng khi phát hành các bản cập nhật trong tương lai không làm mất dữ liệu của người dùng:
 
-1. Sử dụng lệnh `PRAGMA user_version;` của SQLite để theo dõi phiên bản hiện tại của file database.
+1. Sử dụng lệnh `PRAGMA user_version;` của SQLite để theo dõi phiên bản hiện tại của file database (Hiện tại: `TARGET_SCHEMA_VERSION = 2`).
 2. Tại thời điểm khởi động ứng dụng (Application Startup):
    - Ứng dụng đọc `PRAGMA user_version;`.
-   - Nếu `user_version == 0`: Thực thi toàn bộ DDL khởi tạo V1, sau đó gán `PRAGMA user_version = 1;`.
-   - Nếu `user_version < TARGET_VERSION`: Thực thi tuần tự các script nâng cấp (ví dụ: `v1_to_v2.sql`) bên trong một khối Transaction `BEGIN IMMEDIATE TRANSACTION ... COMMIT;`.
+   - Nếu `user_version == 0`: Cơ sở dữ liệu mới tinh, thực thi toàn bộ DDL khởi tạo Schema Version 2 (đã bao gồm cột `encrypted_password_blob`), sau đó gán `PRAGMA user_version = 2;`.
+   - Nếu `user_version == 1`: Cơ sở dữ liệu từ phiên bản 1.0.0, thực thi migration script nâng cấp v1 -> v2:
+     ```sql
+     -- Migration Step: v1 -> v2
+     ALTER TABLE accounts ADD COLUMN encrypted_password_blob BLOB NULL;
+     PRAGMA user_version = 2;
+     ```
+   - Nếu `user_version < TARGET_VERSION`: Thực thi tuần tự các script nâng cấp bên trong một khối Transaction `BEGIN IMMEDIATE TRANSACTION ... COMMIT;`.
    - Nếu có bất kỳ lỗi nào xảy ra trong quá trình migration, transaction tự động `ROLLBACK;`, giữ nguyên trạng file CSDL cũ và thông báo an toàn tới người dùng.
 
 ### 10.2. Sao lưu nóng không khóa (Online Zero-Lock Backup)
@@ -381,9 +397,9 @@ Lịch sử biến động số dư và biểu đồ nằm ngoài schema MVP. N�
 
 Khi người dùng chọn tính năng "Xuất dữ liệu dự phòng" để chuyển đổi thiết bị:
 
-1. Ứng dụng trích xuất các trường: `identifier`, `display_name`, `note`, `tags`, `balance_amount`, `balance_currency`, `balance_updated_at`.
-2. **Tuyệt đối loại trừ trường `encrypted_secret_blob`:** Do bí mật được mã hóa bằng DPAPI gắn liền với tài khoản người dùng Windows cụ thể trên máy tính hiện tại, việc sao chép blob sang máy tính khác sẽ không thể giải mã và tiềm ẩn nguy cơ rò rỉ nếu file xuất ra không được bảo vệ.
-3. Người dùng khi nhập (import) file trên máy mới sẽ giữ nguyên được toàn bộ danh mục quản lý và số dư, chỉ cần thực hiện đăng nhập lại (`auth_state = 'NEEDS_REAUTH'`) để cấp quyền hoạt động trên máy mới.
+1. Ứng dụng trích xuất các trường thông tin chung: `identifier`, `display_name`, `note`, `tags`, `balance_amount`, `balance_currency`, `balance_updated_at`.
+2. **Tuyệt đối loại trừ các trường nhạy cảm `encrypted_secret_blob` và `encrypted_password_blob`:** Do các giá trị bí mật được mã hóa bằng Windows DPAPI gắn liền với tài khoản người dùng Windows cụ thể trên máy tính hiện tại, việc sao chép blob sang máy tính khác sẽ không thể giải mã và tiềm ẩn nguy cơ rò rỉ nếu file xuất ra không được bảo vệ.
+3. Người dùng khi nhập (import) file trên máy mới sẽ giữ nguyên được toàn bộ danh mục quản lý và số dư, chỉ cần thực hiện nhập lại mật khẩu hoặc cấp quyền đăng nhập lại (`auth_state = 'NEEDS_REAUTH'`) để kích hoạt phiên làm việc trên máy mới.
 
 ### 10.4. Chính sách Dọn dẹp Dữ liệu Lỗi (Data Retention & Pruning)
 

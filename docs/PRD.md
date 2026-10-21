@@ -45,8 +45,9 @@ Khi quản lý nhiều tài khoản Xbox/Microsoft, người dùng gặp các v�
 
 ### 1.3. Product Goals
 
-- Quản lý tập trung tối đa 1.000 tài khoản trong một ứng dụng.
-- Hiển thị danh sách tài khoản và số dư trên cùng một giao diện.
+- Quản lý tập trung từ 1.000 đến 30.000+ tài khoản trong một ứng dụng Windows Desktop độc lập.
+- Cho phép lưu trữ an toàn thông tin đăng nhập (Email và Mật khẩu được mã hóa bảo vệ qua Windows DPAPI) để phục vụ luồng tự động đăng nhập (Automated Login) trích xuất token.
+- Hiển thị danh sách tài khoản và số dư trên cùng một giao diện với cơ chế ảo hóa render mượt mà.
 - Hỗ trợ lấy số dư tự động theo phương thức được triển khai và cho phép chủ động bắt đầu đồng bộ.
 - Cung cấp trạng thái cập nhật để người dùng biết dữ liệu nào còn mới, dữ liệu nào đã cũ hoặc gặp lỗi.
 - Đóng gói ứng dụng thành file .exe để cài đặt hoặc chạy trên Windows theo phương thức bàn giao đã thống nhất.
@@ -57,8 +58,8 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 
 ### 1.5. Success Metrics
 
-- Có thể thêm, xem, cập nhật và xóa tài khoản trong danh sách.
-- Có thể quản lý 1.000 bản ghi tài khoản mà không gây treo ứng dụng trong các thao tác thông thường.
+- Có thể thêm, xem, cập nhật, xóa và import hàng loạt tài khoản trong danh sách.
+- Có thể quản lý mượt mà tới 30.000 bản ghi tài khoản mà không gây giật lag hoặc treo ứng dụng.
 - Hiển thị rõ số dư, trạng thái đồng bộ và thời điểm cập nhật gần nhất.
 - Không hiển thị số dư cũ như thể đó là dữ liệu mới nhất.
 - Có thể bàn giao và chạy ứng dụng theo môi trường Windows đã thống nhất.
@@ -81,12 +82,13 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 
 ### FR-01: Account Management
 
-- Cho phép thêm tài khoản vào danh sách.
+- Cho phép thêm tài khoản đơn lẻ vào danh sách (Email và tùy chọn Mật khẩu).
+- Hỗ trợ tính năng Bulk Import nhập hàng loạt số lượng lớn tài khoản từ tệp dữ liệu (định dạng `email:password` hoặc CSV/TXT).
 - Cho phép xem thông tin cơ bản của từng tài khoản.
-- Cho phép chỉnh sửa thông tin quản lý do người dùng cung cấp.
-- Cho phép xóa tài khoản khỏi danh sách sau khi xác nhận.
-- Ngăn việc thêm trùng tài khoản theo định danh đã thống nhất.
-- Hỗ trợ quản lý tối đa tài khoản trong phạm vi MVP (1.000 tài khoản).
+- Cho phép chỉnh sửa thông tin quản lý do người dùng cung cấp (display name, note, tags, password).
+- Cho phép xóa tài khoản đơn lẻ hoặc xóa hàng loạt (Bulk Delete) khỏi danh sách sau khi xác nhận.
+- Ngăn việc thêm trùng tài khoản theo định danh email đã chuẩn hóa (case-insensitive).
+- Hỗ trợ quản lý quy mô mở rộng lên đến 30.000+ tài khoản (hạn mức hệ thống 50.000 tài khoản).
 
 ### FR-02: Balance Monitoring
 
@@ -106,10 +108,11 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 
 ### FR-04: Authentication
 
-- Cho phép người dùng thực hiện đăng nhập hoặc xác thực lại tài khoản theo phương thức được hỗ trợ.
-- Hiển thị trạng thái cần đăng nhập lại khi phiên xác thực hết hạn.
-- Không yêu cầu người dùng cung cấp mật khẩu Microsoft cho ứng dụng nếu phương thức xác thực không cần hoặc không được phép.
-- Không lưu mật khẩu dưới dạng văn bản thuần.
+- Cho phép lưu trữ thông tin xác thực gồm Email (identifier) và Mật khẩu (được mã hóa bảo vệ qua Windows DPAPI CurrentUser scope) phục vụ cơ chế tự động đăng nhập (Automated Headless / API Login) trích xuất token.
+- Tuyệt đối không lưu mật khẩu dưới dạng văn bản thuần (Zero Plaintext Password in Storage).
+- Mật khẩu chỉ được giải mã trong bộ nhớ RAM tạm thời theo nguyên tắc Just-In-Time khi thực hiện đăng nhập và lập tức giải phóng sau khi có token.
+- Khi thu hồi hoặc xóa phiên xác thực (Clear Auth Credentials), chỉ xóa token trong `encrypted_secret_blob`, bảo toàn `encrypted_password_blob` để worker có thể tự động đăng nhập lại sau đó.
+- Hiển thị trạng thái cần đăng nhập lại khi phiên xác thực hết hạn hoặc thông tin đăng nhập không chính xác.
 - Tuân thủ cơ chế xác thực và giới hạn truy cập của nền tảng Microsoft.
 
 ### FR-05: Search and Filtering
@@ -136,8 +139,8 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 
 | ID     | Yêu cầu                                                                                                                                                                                                                               | Chỉ tiêu đề xuất                                                                                                                 |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| NFR-01 | Performance: Hỗ trợ danh sách tối đa 1.000 tài khoản. Thao tác xem danh sách, tìm kiếm và lọc phản hồi tốt. Đồng bộ không làm treo giao diện chính.                                                                                   | Khởi động ≤ 3 giây với 1.000 tài khoản. Tìm kiếm/lọc ≤ 300 ms. Giao diện luôn phản hồi (không freeze > 200 ms) khi đang đồng bộ. |
-| NFR-02 | Security: Bảo vệ thông tin xác thực và dữ liệu nhạy cảm lưu cục bộ. Không lưu bí mật dạng văn bản thuần. Không gửi dữ liệu tới bên thứ ba ngoài luồng được phê duyệt. Không vượt qua cơ chế xác thực/giới hạn truy cập của Microsoft. | Token/credential mã hóa bằng Windows DPAPI. Không có telemetry mặc định. Log không chứa token/mật khẩu (kiểm tra bằng test).     |
+| NFR-01 | Performance: Hỗ trợ danh sách quy mô lớn từ 1.000 đến 30.000+ tài khoản. Thao tác xem danh sách, tìm kiếm và lọc phản hồi mượt mà nhờ cơ chế ảo hóa Viewport. Thao tác chèn hàng loạt (Bulk Insert) cực nhanh trong 1 transaction SQLite WAL.   | Khởi động ≤ 2 giây. Tìm kiếm/lọc phân trang ≤ 100 ms. Chèn 10.000 tài khoản ≤ 2.5 giây. Giao diện luôn phản hồi (không freeze > 200 ms).                       |
+| NFR-02 | Security: Bảo vệ thông tin xác thực và dữ liệu nhạy cảm lưu cục bộ. Không lưu mật khẩu hoặc token dạng văn bản thuần. Tuyệt đối không rò rỉ thông tin đăng nhập trong file log, console hoặc exception.                              | Toàn bộ password blob và session token đều được mã hóa bằng Windows DPAPI (CurrentUser scope). Log Sanitizer che giấu mọi dạng credentials. |
 | NFR-03 | Reliability: Lỗi đồng bộ của một tài khoản không làm mất dữ liệu của tài khoản khác. Dữ liệu được giữ nguyên khi đóng ứng dụng bình thường hoặc khi mạng lỗi. Trạng thái lỗi thể hiện rõ.                                             | Ghi dữ liệu theo transaction. Tắt ứng dụng đột ngột không làm hỏng cơ sở dữ liệu (SQLite WAL).                                   |
 | NFR-04 | Usability: Giao diện dễ hiểu, tập trung vào danh sách và số dư. Thao tác thêm, xóa, xác thực, đồng bộ dễ tìm. Có phản hồi trực quan khi đang chạy/hoàn tất.                                                                           | Người dùng mới hoàn thành “thêm tài khoản → đồng bộ” trong ≤ 3 phút không cần hướng dẫn.                                         |
 | NFR-05 | Compatibility: Chạy trên phiên bản Windows được thống nhất. Bàn giao .exe và các thành phần phụ thuộc cần thiết.                                                                                                                      | Windows 10 22H2 trở lên, 64-bit. Bản self-contained hoặc kèm installer cài runtime.                                              |
@@ -147,11 +150,11 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 ### Flow A: Add Account
 
 1. Người dùng mở ứng dụng.
-2. Chọn chức năng thêm tài khoản.
-3. Nhập thông tin cần thiết hoặc thực hiện xác thực theo phương thức hỗ trợ.
+2. Chọn chức năng thêm tài khoản đơn lẻ.
+3. Nhập Email (bắt buộc) và Mật khẩu (tùy chọn để phục vụ tự động hóa đăng nhập), cùng các thông tin quản lý tùy chọn (display name, note, tags).
 4. Ứng dụng kiểm tra dữ liệu đầu vào và định danh trùng lặp.
-5. Tài khoản được thêm vào danh sách nếu hợp lệ.
-6. Người dùng có thể chủ động đồng bộ để lấy số dư.
+5. Mật khẩu được mã hóa an toàn qua DPAPI trước khi lưu xuống SQLite; tài khoản được thêm vào danh sách nếu hợp lệ.
+6. Hệ thống sẵn sàng kích hoạt luồng tự động đăng nhập hoặc đồng bộ lấy số dư.
 
 ### Flow B: Synchronize Balance
 
@@ -172,18 +175,39 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 
 ### Flow D: Remove Account
 
-1. Người dùng chọn tài khoản cần xóa.
+1. Người dùng chọn một hoặc nhiều tài khoản cần xóa.
 2. Ứng dụng yêu cầu xác nhận.
-3. Tài khoản được loại khỏi danh sách quản lý.
-4. Dữ liệu liên quan được xử lý theo chính sách xóa đã thống nhất.
+3. Tài khoản và thông tin xác thực liên quan được loại khỏi danh sách quản lý.
+4. Dữ liệu lỗi liên quan được tự động xóa theo quan hệ ràng buộc cascade.
+
+### Flow E: Bulk Import Accounts
+
+1. Người dùng chọn chức năng Import tài khoản hàng loạt (tệp `.txt` hoặc `.csv`).
+2. Tệp chứa danh sách tài khoản theo định dạng `email:password` hoặc phân tách bằng dấu phẩy/chấm phẩy.
+3. Ứng dụng đọc và phân tích cú pháp dữ liệu:
+   - Chuẩn hóa định dạng email (`strip().lower()`).
+   - Lọc trùng lặp so với database và trong chính tệp tải lên.
+   - Kiểm tra validation mật khẩu.
+4. Hệ thống mã hóa mật khẩu và chèn toàn bộ danh sách hợp lệ vào SQLite trong một giao dịch đơn (Batch Transaction).
+5. Ứng dụng thông báo chi tiết: số lượng tài khoản thêm thành công, số lượng trùng lặp bị bỏ qua, và danh sách các dòng lỗi cú pháp.
 
 ## 6. MVP Scope
 
 ### In Scope
 
-- Ứng dụng Windows Desktop.
-- Quản lý danh sách tối đa 1.000 tài khoản.
-- Thêm, xem, chỉnh sửa thông tin quản lý và xóa tài khoản.
+- Ứng dụng Windows Desktop độc lập.
+- Quản lý danh sách mở rộng lên tới 30.000+ tài khoản (hạn mức tối đa 50.000).
+- Thêm tài khoản đơn lẻ hoặc Import hàng loạt danh sách lớn từ tệp (`email:password`).
+- Lưu trữ mật khẩu và token mã hóa an toàn qua Windows DPAPI (CurrentUser scope).
+- Thêm, xem, chỉnh sửa thông tin quản lý, đổi mật khẩu và xóa đơn/xóa hàng loạt tài khoản.
+- Hiển thị số dư lấy được từ nguồn dữ liệu được hỗ trợ.
+- Đồng bộ thủ công một tài khoản hoặc nhiều tài khoản.
+- Đăng nhập tự động hoặc xác thực lại thủ công.
+- Hiển thị trạng thái đồng bộ và thời điểm cập nhật.
+- Tìm kiếm, lọc tài khoản với phân trang tối ưu.
+- Lưu dữ liệu cần thiết qua các lần khởi chạy.
+- Xử lý lỗi cơ bản và ghi log an toàn (Zero leakage).
+- Bàn giao file .exe theo môi trường đã thống nhất.
 - Hiển thị số dư lấy được từ nguồn dữ liệu được hỗ trợ.
 - Đồng bộ thủ công một tài khoản hoặc nhiều tài khoản.
 - Đăng nhập hoặc xác thực lại thủ công.
@@ -211,16 +235,16 @@ Người dùng cá nhân sở hữu hoặc được ủy quyền quản lý nhi�
 - Phương thức lấy số dư phải được xác minh về tính khả thi, quyền truy cập và độ ổn định trước khi cam kết nghiệm thu.
 - Không mặc định mọi API Xbox hoặc Xbox Live đều cung cấp số dư tài khoản Microsoft.
 - Khả năng lấy số dư, loại số dư và giới hạn truy cập có thể khác nhau theo dịch vụ, tài khoản và khu vực.
-- Số lượng 1.000 tài khoản là quy mô quản lý mục tiêu, không đồng nghĩa với cam kết 1.000 yêu cầu đồng thời.
+- Quy mô 30.000+ tài khoản là quy mô lưu trữ và hiển thị dữ liệu cục bộ, không đồng nghĩa với việc gửi hàng loạt yêu cầu mạng đồng thời (mạng tuân thủ throttling 3-5 tác vụ đồng thời).
 - Cần xác định rõ ứng dụng chạy trên một máy tính hay nhiều máy tính và cách sao lưu dữ liệu.
 
 ## 8. Acceptance Criteria
 
 MVP được xem là đáp ứng yêu cầu khi:
 
-1. Người dùng có thể thêm, xem, chỉnh sửa và xóa tài khoản.
+1. Người dùng có thể thêm, xem, chỉnh sửa, đổi mật khẩu, xóa và import hàng loạt tài khoản.
 2. Hệ thống ngăn hoặc cảnh báo tài khoản trùng theo quy tắc đã thống nhất.
-3. Danh sách có thể quản lý 1.000 tài khoản trong điều kiện kiểm thử đã xác định.
+3. Danh sách có thể quản lý tới 30.000 tài khoản trong điều kiện kiểm thử đã xác định.
 4. Người dùng có thể kích hoạt đồng bộ thủ công cho một tài khoản hoặc nhiều tài khoản.
 5. Kết quả đồng bộ thể hiện rõ thành công, thất bại, thời điểm cập nhật và trạng thái dữ liệu.
 6. Lỗi của một tài khoản không làm mất dữ liệu đã lưu của các tài khoản khác.
@@ -293,7 +317,7 @@ Nội dung này tương ứng mục 13 trong nguồn.
 | Giai đoạn 0: PoC khả thi         | Kiểm chứng Reverse Microsoft Login/Internal Microsoft/Xbox API theo [TechSpec.md](TechSpec.md), mục 3; Go/No-Go.                                                                                           | 1–2 tuần   | Báo cáo PoC, quyết định phương án.  |
 | Giai đoạn 1: Nền tảng            | Khung ứng dụng, SQLite, quản lý tài khoản (thêm/sửa/xóa/chống trùng), danh sách ảo hóa, tìm kiếm/lọc; bản chạy được với dữ liệu tài khoản chưa đồng bộ. | 2–3 tuần   | Bản chạy được với dữ liệu tài khoản chưa đồng bộ. |
 | Giai đoạn 2: Xác thực & đồng bộ  | Đồng bộ một/nhiều tài khoản. AuthService và adapter Reverse Microsoft Login/Internal API, hàng đợi đồng bộ, trạng thái, thử lại, hủy.                              | 3–4 tuần   | Bản đồng bộ một/nhiều tài khoản.    |
-| Giai đoạn 3: Hoàn thiện          | Log an toàn, xử lý lỗi, sao lưu, cài đặt, tối ưu hiệu năng 1.000 tài khoản.                                                               | 1–2 tuần   | Bản release candidate.              |
+| Giai đoạn 3: Hoàn thiện          | Log an toàn, xử lý lỗi, sao lưu, cài đặt, tối ưu hiệu năng 30.000 tài khoản.                                                               | 1–2 tuần   | Bản release candidate.              |
 | Giai đoạn 4: Kiểm thử & bàn giao | Chạy bộ test nghiệm thu, đóng gói .exe, tài liệu hướng dẫn.                                                                               | 1–2 tuần   | File .exe, hướng dẫn sử dụng.       |
 
 **Tổng ước tính:** khoảng 8–13 tuần, phụ thuộc kết quả PoC.
@@ -307,7 +331,7 @@ Nội dung này tương ứng mục 13 trong nguồn.
 | Bị giới hạn tốc độ / yêu cầu xác minh bổ sung         | Trung bình | Giới hạn đồng thời, độ trễ giữa yêu cầu, không tự động hóa vượt kiểm tra; báo trạng thái rõ. |
 | Vi phạm điều khoản dịch vụ của Microsoft              | Cao        | Rà soát điều khoản; chỉ dùng tài khoản hợp pháp; người dùng tự xác thực; không né bảo vệ.    |
 | Rò rỉ token/dữ liệu cục bộ                            | Cao        | DPAPI, log lọc dữ liệu nhạy cảm, không telemetry, cân nhắc mã hóa DB.                        |
-| Hiệu năng giảm với 1.000 tài khoản                    | Thấp       | Ảo hóa danh sách, truy vấn có chỉ mục, xử lý nền.                                            |
+| Hiệu năng giảm với 30.000 tài khoản                   | Thấp       | Ảo hóa danh sách, truy vấn có chỉ mục, xử lý nền, batch insert transactions.                  |
 | Phạm vi mở rộng ngoài MVP                             | Trung bình | Bám mục Out of Scope; ghi nhận yêu cầu mới vào backlog giai đoạn sau.                        |
 
 ## 13. Câu hỏi mở cần xác nhận

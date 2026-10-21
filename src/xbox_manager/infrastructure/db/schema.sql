@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     tags                    TEXT NULL,
     auth_state              TEXT NOT NULL DEFAULT 'NOT_AUTHENTICATED',
     encrypted_secret_blob   BLOB NULL,
+    encrypted_password_blob BLOB NULL,
     balance_amount          REAL NULL,
     balance_currency        TEXT NULL,
     balance_updated_at      TEXT NULL,

@@ -6,6 +6,7 @@ All entities use slots=True for memory efficiency.
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from xbox_manager.core.value_objects import (
     AuthState,
@@ -14,6 +15,33 @@ from xbox_manager.core.value_objects import (
     SyncStatus,
     TriggerType,
 )
+
+UNSET: Any = object()
+
+
+@dataclass(slots=True, frozen=True)
+class AccountPageDTO[T]:
+    items: list[T]
+    total: int
+    offset: int
+    limit: int
+
+
+@dataclass(slots=True, frozen=True)
+class AccountListItemDTO:
+    id: int
+    identifier: str
+    display_name: str | None
+    tags: str | None
+    auth_state: AuthState
+    balance_amount: float | None
+    balance_currency: str | None
+    balance_updated_at: datetime | None
+    last_sync_status: SyncStatus
+    created_at: datetime
+    updated_at: datetime
+    has_password: bool
+    has_token: bool
 
 
 @dataclass(slots=True)
@@ -27,6 +55,7 @@ class Account:
     tags: str | None = None
     auth_state: AuthState = AuthState.NOT_AUTHENTICATED
     encrypted_secret_blob: bytes | None = None
+    encrypted_password_blob: bytes | None = None
     balance_amount: float | None = None
     balance_currency: str | None = None
     balance_updated_at: datetime | None = None
@@ -82,3 +111,48 @@ class AccountBalanceUpdateDTO:
     balance_updated_at: datetime | None
     balance_source: BalanceSource | None
     last_sync_status: SyncStatus
+
+
+@dataclass(slots=True, frozen=True)
+class AccountCreateDTO:
+    """Input fields for creating an account."""
+
+    identifier: str
+    password: str | None = None
+    display_name: str | None = None
+    note: str | None = None
+    tags: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class AccountUpdateDTO:
+    """User-managed fields for updating an account."""
+
+    display_name: str | Any | None = UNSET
+    password: str | Any | None = UNSET
+    note: str | Any | None = UNSET
+    tags: str | Any | None = UNSET
+
+
+@dataclass(slots=True, frozen=True)
+class AccountBatchItemDTO:
+    """Compact input fields for bulk account import."""
+
+    identifier: str
+    password: str | None = None
+    display_name: str | None = None
+    note: str | None = None
+    tags: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class AccountFilterDTO:
+    """Optional criteria for searching and filtering accounts."""
+
+    search_query: str | None = None
+    sync_status: SyncStatus | None = None
+    auth_state: AuthState | None = None
+    tag: str | None = None
+    has_balance: bool | None = None
+    balance_updated_before: datetime | None = None
+    balance_updated_after: datetime | None = None

@@ -27,6 +27,18 @@ class AccountDuplicateError(ValidationError):
     """Attempted to create an account with an existing identifier (FR-01)."""
 
 
+class InvalidIdentifierError(ValidationError):
+    """Account identifier is empty or invalid."""
+
+
+class InvalidPasswordError(ValidationError):
+    """Supplied password is empty, whitespace-only, or exceeds the maximum length."""
+
+
+class AccountLimitExceededError(ValidationError):
+    """The maximum number of managed accounts has been reached."""
+
+
 class PersistenceError(AppError):
     """Database persistence failure."""
 

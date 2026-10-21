@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from xbox_manager.core.entities import (
     Account,
     AccountBalanceUpdateDTO,
+    AccountFilterDTO,
+    AccountListItemDTO,
     SyncAccountError,
     SyncBatch,
 )
@@ -15,6 +17,7 @@ from xbox_manager.core.exceptions import (
     RecordNotFoundError,
 )
 from xbox_manager.core.value_objects import (
+    AccountSortField,
     AuthState,
     BalanceSource,
     BatchStatus,
@@ -22,6 +25,10 @@ from xbox_manager.core.value_objects import (
     TriggerType,
 )
 from xbox_manager.infrastructure.db.connection import transaction
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _format_datetime(dt: datetime | None) -> str | None:
@@ -53,6 +60,7 @@ def _row_to_account(row: sqlite3.Row) -> Account:
         tags=row["tags"],
         auth_state=AuthState(row["auth_state"]),
         encrypted_secret_blob=row["encrypted_secret_blob"],
+        encrypted_password_blob=row["encrypted_password_blob"],
         balance_amount=float(row["balance_amount"]) if row["balance_amount"] is not None else None,
         balance_currency=row["balance_currency"],
         balance_updated_at=_parse_datetime(row["balance_updated_at"]),
@@ -61,6 +69,41 @@ def _row_to_account(row: sqlite3.Row) -> Account:
         created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
         updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
     )
+
+
+def _filter_conditions(
+    filter_dto: AccountFilterDTO,
+) -> tuple[list[str], list[str | int | float | None]]:
+    conditions: list[str] = []
+    params: list[str | int | float | None] = []
+    if filter_dto.search_query and filter_dto.search_query.strip():
+        pattern = f"%{_escape_like(filter_dto.search_query.strip())}%"
+        conditions.append(
+            "(identifier LIKE ? ESCAPE '\\' OR display_name LIKE ? ESCAPE '\\' "
+            "OR note LIKE ? ESCAPE '\\')"
+        )
+        params.extend((pattern, pattern, pattern))
+    if filter_dto.sync_status is not None:
+        conditions.append("last_sync_status = ?")
+        params.append(filter_dto.sync_status.value)
+    if filter_dto.auth_state is not None:
+        conditions.append("auth_state = ?")
+        params.append(filter_dto.auth_state.value)
+    if filter_dto.tag and filter_dto.tag.strip():
+        tag = filter_dto.tag.strip()
+        conditions.append("(tags LIKE ? ESCAPE '\\' OR tags = ?)")
+        params.extend((f"%{_escape_like(tag)}%", tag))
+    if filter_dto.has_balance is not None:
+        conditions.append(
+            "balance_amount IS NOT NULL" if filter_dto.has_balance else "balance_amount IS NULL"
+        )
+    if filter_dto.balance_updated_before is not None:
+        conditions.append("balance_updated_at < ?")
+        params.append(_format_datetime(filter_dto.balance_updated_before))
+    if filter_dto.balance_updated_after is not None:
+        conditions.append("balance_updated_at > ?")
+        params.append(_format_datetime(filter_dto.balance_updated_after))
+    return conditions, params
 
 
 def _row_to_sync_batch(row: sqlite3.Row) -> SyncBatch:
@@ -97,6 +140,121 @@ class SqliteAccountRepository:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._conn = connection
 
+    def count_accounts(self) -> int:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute("SELECT COUNT(*) FROM accounts;")
+            return int(cursor.fetchone()[0])
+        finally:
+            cursor.close()
+
+    def list_identifiers(self) -> list[str]:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute("SELECT identifier FROM accounts ORDER BY identifier COLLATE NOCASE;")
+            return [str(row[0]) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
+    def count_and_filter(self, filter_dto: AccountFilterDTO) -> int:
+        conditions, params = _filter_conditions(filter_dto)
+        query = "SELECT COUNT(*) FROM accounts"
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(query + ";", params)
+            return int(cursor.fetchone()[0])
+        finally:
+            cursor.close()
+
+    def search_and_filter_rows(
+        self,
+        filter_dto: AccountFilterDTO,
+        offset: int = 0,
+        limit: int = 100,
+        sort_field: AccountSortField = AccountSortField.ID,
+        sort_desc: bool = False,
+    ) -> list[AccountListItemDTO]:
+        columns = {
+            AccountSortField.ID: "id",
+            AccountSortField.IDENTIFIER: "identifier",
+            AccountSortField.DISPLAY_NAME: "display_name",
+            AccountSortField.BALANCE_AMOUNT: "balance_amount",
+            AccountSortField.BALANCE_UPDATED_AT: "balance_updated_at",
+            AccountSortField.LAST_SYNC_STATUS: "last_sync_status",
+            AccountSortField.CREATED_AT: "created_at",
+            AccountSortField.UPDATED_AT: "updated_at",
+        }
+        conditions, params = _filter_conditions(filter_dto)
+        query = (
+            "SELECT id, identifier, display_name, tags, auth_state, balance_amount, "
+            "balance_currency, balance_updated_at, last_sync_status, created_at, updated_at, "
+            "encrypted_password_blob IS NOT NULL AS has_password, "
+            "encrypted_secret_blob IS NOT NULL AS has_token FROM accounts"
+        )
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        direction = "DESC" if sort_desc else "ASC"
+        query += f" ORDER BY {columns[sort_field]} {direction} LIMIT ? OFFSET ?;"
+        params.extend((max(limit, 0), max(offset, 0)))
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(query, params)
+            return [
+                AccountListItemDTO(
+                    id=row["id"],
+                    identifier=row["identifier"],
+                    display_name=row["display_name"],
+                    tags=row["tags"],
+                    auth_state=AuthState(row["auth_state"]),
+                    balance_amount=float(row["balance_amount"])
+                    if row["balance_amount"] is not None
+                    else None,
+                    balance_currency=row["balance_currency"],
+                    balance_updated_at=_parse_datetime(row["balance_updated_at"]),
+                    last_sync_status=SyncStatus(row["last_sync_status"]),
+                    created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
+                    updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
+                    has_password=bool(row["has_password"]),
+                    has_token=bool(row["has_token"]),
+                )
+                for row in cursor.fetchall()
+            ]
+        finally:
+            cursor.close()
+
+    def update_profile(
+        self, account_id: int, display_name: str | None, note: str | None, tags: str | None
+    ) -> bool:
+        with transaction(self._conn) as cursor:
+            cursor.execute(
+                "UPDATE accounts SET display_name = ?, note = ?, tags = ? WHERE id = ?;",
+                (display_name, note, tags, account_id),
+            )
+            return cursor.rowcount > 0
+
+    def update_auth_credentials(
+        self, account_id: int, encrypted_secret_blob: bytes | None, auth_state: AuthState
+    ) -> None:
+        with transaction(self._conn) as cursor:
+            cursor.execute(
+                "UPDATE accounts SET encrypted_secret_blob = ?, auth_state = ? WHERE id = ?;",
+                (encrypted_secret_blob, auth_state.value, account_id),
+            )
+            if cursor.rowcount == 0:
+                raise RecordNotFoundError(f"Account with id {account_id} not found.")
+
+    def clear_auth_credentials(self, account_id: int) -> None:
+        self.update_auth_credentials(account_id, None, AuthState.NOT_AUTHENTICATED)
+
+    def clear_password_blob(self, account_id: int) -> bool:
+        with transaction(self._conn) as cursor:
+            cursor.execute(
+                "UPDATE accounts SET encrypted_password_blob = NULL WHERE id = ?;", (account_id,)
+            )
+            return cursor.rowcount > 0
+
     def get_by_id(self, account_id: int) -> Account | None:
         cursor = self._conn.cursor()
         try:
@@ -131,14 +289,47 @@ class SqliteAccountRepository:
         finally:
             cursor.close()
 
+    def exists_by_identifier(self, identifier: str, exclude_id: int | None = None) -> bool:
+        query = "SELECT 1 FROM accounts WHERE identifier = ? COLLATE NOCASE"
+        params: tuple[str | int, ...] = (identifier.strip().lower(),)
+        if exclude_id is not None:
+            query += " AND id != ?"
+            params += (exclude_id,)
+        query += " LIMIT 1;"
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(query, params)
+            return cursor.fetchone() is not None
+        finally:
+            cursor.close()
+
+    def search_and_filter(
+        self,
+        filter_dto: AccountFilterDTO,
+        offset: int = 0,
+        limit: int = 1000,
+    ) -> list[Account]:
+        conditions, params = _filter_conditions(filter_dto)
+        query = "SELECT * FROM accounts"
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        query += " ORDER BY id ASC LIMIT ? OFFSET ?;"
+        params.extend((max(limit, 0), max(offset, 0)))
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(query, params)
+            return [_row_to_account(row) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
     def create(self, account: Account) -> Account:
         query = """
             INSERT INTO accounts (
                 identifier, display_name, note, tags, auth_state,
-                encrypted_secret_blob, balance_amount, balance_currency,
+                encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
                 balance_updated_at, balance_source, last_sync_status,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         params = (
             account.identifier,
@@ -147,6 +338,7 @@ class SqliteAccountRepository:
             account.tags,
             account.auth_state.value,
             account.encrypted_secret_blob,
+            account.encrypted_password_blob,
             account.balance_amount,
             account.balance_currency,
             _format_datetime(account.balance_updated_at),
@@ -187,6 +379,7 @@ class SqliteAccountRepository:
                 tags = ?,
                 auth_state = ?,
                 encrypted_secret_blob = ?,
+                encrypted_password_blob = ?,
                 balance_amount = ?,
                 balance_currency = ?,
                 balance_updated_at = ?,
@@ -200,6 +393,7 @@ class SqliteAccountRepository:
             account.tags,
             account.auth_state.value,
             account.encrypted_secret_blob,
+            account.encrypted_password_blob,
             account.balance_amount,
             account.balance_currency,
             _format_datetime(account.balance_updated_at),
@@ -217,6 +411,91 @@ class SqliteAccountRepository:
         if refetched is not None:
             account.updated_at = refetched.updated_at
         return account
+
+    def create_bulk(self, accounts: list[Account]) -> int:
+        """Insert account entities using one transaction and an executemany batch."""
+        if not accounts:
+            return 0
+        query = """
+            INSERT INTO accounts (
+                identifier, display_name, note, tags, auth_state,
+                encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
+                balance_updated_at, balance_source, last_sync_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        rows = [
+            (
+                account.identifier,
+                account.display_name,
+                account.note,
+                account.tags,
+                account.auth_state.value,
+                account.encrypted_secret_blob,
+                account.encrypted_password_blob,
+                account.balance_amount,
+                account.balance_currency,
+                _format_datetime(account.balance_updated_at),
+                account.balance_source.value if account.balance_source else None,
+                account.last_sync_status.value,
+                _format_datetime(account.created_at),
+                _format_datetime(account.updated_at),
+            )
+            for account in accounts
+        ]
+        with transaction(self._conn) as cursor:
+            try:
+                cursor.executemany(query, rows)
+            except sqlite3.IntegrityError as exc:
+                if "unique" in str(exc).lower() or "uq_accounts_identifier" in str(exc).lower():
+                    raise AccountDuplicateError(
+                        "An account identifier already exists.", safe_details=str(exc)
+                    ) from exc
+                raise
+            return cursor.rowcount
+
+    def create_bulk_ignore_duplicates(self, accounts: list[Account]) -> tuple[int, int]:
+        if not accounts:
+            return 0, 0
+        query = """
+            INSERT OR IGNORE INTO accounts (
+                identifier, display_name, note, tags, auth_state,
+                encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
+                balance_updated_at, balance_source, last_sync_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        rows = [
+            (
+                account.identifier,
+                account.display_name,
+                account.note,
+                account.tags,
+                account.auth_state.value,
+                account.encrypted_secret_blob,
+                account.encrypted_password_blob,
+                account.balance_amount,
+                account.balance_currency,
+                _format_datetime(account.balance_updated_at),
+                account.balance_source.value if account.balance_source else None,
+                account.last_sync_status.value,
+                _format_datetime(account.created_at),
+                _format_datetime(account.updated_at),
+            )
+            for account in accounts
+        ]
+        with transaction(self._conn) as cursor:
+            cursor.executemany(query, rows)
+            inserted = cursor.rowcount
+            return inserted, len(accounts) - inserted
+
+    def update_password_blob(self, account_id: int, encrypted_password_blob: bytes | None) -> None:
+        """Persist a password ciphertext without changing other account fields."""
+        with transaction(self._conn) as cursor:
+            cursor.execute(
+                "UPDATE accounts SET encrypted_password_blob = ? WHERE id = ?;",
+                (encrypted_password_blob, account_id),
+            )
+            if cursor.rowcount == 0:
+                raise RecordNotFoundError(f"Account with id {account_id} not found.")
 
     def delete(self, account_id: int) -> bool:
         with transaction(self._conn) as cursor:

@@ -15,6 +15,17 @@ class AuthState(StrEnum):
     NEEDS_REAUTH = "NEEDS_REAUTH"
 
 
+class AccountSortField(StrEnum):
+    ID = "id"
+    IDENTIFIER = "identifier"
+    DISPLAY_NAME = "display_name"
+    BALANCE_AMOUNT = "balance_amount"
+    BALANCE_UPDATED_AT = "balance_updated_at"
+    LAST_SYNC_STATUS = "last_sync_status"
+    CREATED_AT = "created_at"
+    UPDATED_AT = "updated_at"
+
+
 class SyncStatus(StrEnum):
     """Synchronization status of an individual account."""
 

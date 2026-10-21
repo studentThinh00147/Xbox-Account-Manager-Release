@@ -10,10 +10,12 @@ from typing import Protocol, runtime_checkable
 from xbox_manager.core.entities import (
     Account,
     AccountBalanceUpdateDTO,
+    AccountFilterDTO,
+    AccountListItemDTO,
     SyncAccountError,
     SyncBatch,
 )
-from xbox_manager.core.value_objects import BalanceSource, SyncStatus
+from xbox_manager.core.value_objects import AccountSortField, AuthState, BalanceSource, SyncStatus
 
 
 @runtime_checkable
@@ -32,8 +34,58 @@ class AccountRepositoryProtocol(Protocol):
         """Fetch all accounts ordered by ID."""
         ...
 
+    def count_accounts(self) -> int: ...
+
+    def count_and_filter(self, filter_dto: AccountFilterDTO) -> int: ...
+
+    def list_identifiers(self) -> list[str]: ...
+
+    def search_and_filter_rows(
+        self,
+        filter_dto: AccountFilterDTO,
+        offset: int = 0,
+        limit: int = 100,
+        sort_field: AccountSortField = AccountSortField.ID,
+        sort_desc: bool = False,
+    ) -> list[AccountListItemDTO]: ...
+
+    def update_profile(
+        self, account_id: int, display_name: str | None, note: str | None, tags: str | None
+    ) -> bool: ...
+
+    def update_auth_credentials(
+        self, account_id: int, encrypted_secret_blob: bytes | None, auth_state: AuthState
+    ) -> None: ...
+
+    def clear_auth_credentials(self, account_id: int) -> None: ...
+
+    def clear_password_blob(self, account_id: int) -> bool: ...
+
+    def create_bulk_ignore_duplicates(self, accounts: list[Account]) -> tuple[int, int]: ...
+
+    def exists_by_identifier(self, identifier: str, exclude_id: int | None = None) -> bool:
+        """Check whether an identifier is already assigned to an account."""
+        ...
+
+    def search_and_filter(
+        self,
+        filter_dto: AccountFilterDTO,
+        offset: int = 0,
+        limit: int = 1000,
+    ) -> list[Account]:
+        """Search account text fields and apply optional state and tag filters."""
+        ...
+
     def create(self, account: Account) -> Account:
         """Persist a new account. Raises AccountDuplicateError if identifier exists."""
+        ...
+
+    def create_bulk(self, accounts: list[Account]) -> int:
+        """Insert accounts in one transaction and return the inserted count."""
+        ...
+
+    def update_password_blob(self, account_id: int, encrypted_password_blob: bytes | None) -> None:
+        """Update only the encrypted password for an account."""
         ...
 
     def update(self, account: Account) -> Account:

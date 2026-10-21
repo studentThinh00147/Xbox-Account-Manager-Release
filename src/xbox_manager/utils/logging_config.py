@@ -15,6 +15,7 @@ from xbox_manager.infrastructure.security.sanitizer import mask_token_patterns
 
 DEFAULT_LOG_FORMAT = "[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s"
 DEFAULT_DATE_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_EXCEPTION_FORMATTER = logging.Formatter()
 
 
 def get_default_log_dir() -> Path:
@@ -41,6 +42,13 @@ class SafeLogFilter(logging.Filter):
         formatted_message = record.getMessage()
         record.msg = mask_token_patterns(formatted_message)
         record.args = None
+        if record.exc_info:
+            record.exc_text = mask_token_patterns(
+                _EXCEPTION_FORMATTER.formatException(record.exc_info)
+            )
+            record.exc_info = None
+        if record.stack_info:
+            record.stack_info = mask_token_patterns(record.stack_info)
         return True
 
 

@@ -47,3 +47,14 @@ logs/
 *.swo
 *~
 .DS_Store
+
+#AI agent
+.claude/
+.codex/
+.gemini/
+.codegraph/
+.mcp.json
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+opencode.jsonc

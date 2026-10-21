@@ -13,7 +13,10 @@ import pytest
 from xbox_manager.core.entities import Account
 from xbox_manager.core.value_objects import AuthState, SyncStatus
 from xbox_manager.infrastructure.db.connection import transaction
-from xbox_manager.infrastructure.db.sqlite_account_repo import _format_datetime
+from xbox_manager.infrastructure.db.sqlite_account_repo import (
+    SqliteAccountRepository,
+    _format_datetime,
+)
 
 
 @pytest.mark.perf
@@ -80,3 +83,29 @@ class TestDbBatchInsertPerformance:
 
         assert count == 1000
         assert elapsed_ms <= 800.0, f"Batch insert took {elapsed_ms:.2f}ms (threshold: 800ms)"
+
+    def test_bulk_insert_10000_password_accounts_under_2500ms(
+        self,
+        temp_disk_db: sqlite3.Connection,
+    ) -> None:
+        repo = SqliteAccountRepository(temp_disk_db)
+        accounts = [
+            Account(
+                identifier=f"perf_password_{index:05d}@outlook.com",
+                display_name=f"Password Player {index}",
+                encrypted_password_blob=f"encrypted-password-blob-{index:05d}".encode(),
+                auth_state=AuthState.NOT_AUTHENTICATED,
+                last_sync_status=SyncStatus.IDLE,
+            )
+            for index in range(10000)
+        ]
+
+        started_at = time.perf_counter()
+        inserted = repo.create_bulk(accounts)
+        elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+
+        assert inserted == 10000
+        assert elapsed_ms <= 2500.0, f"Bulk insert took {elapsed_ms:.2f}ms (threshold: 2500ms)"
+
+        count = temp_disk_db.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
+        assert count == 10000

@@ -1,17 +1,52 @@
-"""Integration tests for Schema Migrations and Version Tracking."""
+"""Integration tests for Schema Migrations, Version Tracking, and the v1 to v2 upgrade."""
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError
-from xbox_manager.infrastructure.db.connection import configure_connection
+from xbox_manager.infrastructure.db.connection import configure_connection, create_connection
 from xbox_manager.infrastructure.db.migrations import (
     TARGET_SCHEMA_VERSION,
     get_schema_version,
     initialize_database,
+    load_schema_ddl,
     set_schema_version,
 )
+
+PASSWORD_COLUMN = "encrypted_password_blob"
+
+
+def _account_columns(conn: sqlite3.Connection) -> set[str]:
+    cursor = conn.cursor()
+    try:
+        cursor.execute("PRAGMA table_info(accounts);")
+        return {str(row[1]) for row in cursor.fetchall()}
+    finally:
+        cursor.close()
+
+
+def _create_v1_database(path: Path) -> sqlite3.Connection:
+    connection = create_connection(path)
+    v2_ddl = load_schema_ddl()
+    password_column_line = f"    {PASSWORD_COLUMN} BLOB NULL,\n"
+    assert password_column_line in v2_ddl
+    connection.executescript(v2_ddl.replace(password_column_line, ""))
+    set_schema_version(connection, 1)
+    return connection
+
+
+def _insert_v1_account(
+    conn: sqlite3.Connection,
+    identifier: str,
+    display_name: str,
+    token_blob: bytes | None,
+) -> None:
+    conn.execute(
+        "INSERT INTO accounts (identifier, display_name, encrypted_secret_blob) VALUES (?, ?, ?);",
+        (identifier, display_name, token_blob),
+    )
 
 
 @pytest.mark.integration
@@ -36,6 +71,27 @@ class TestSqliteMigrations:
         cursor.close()
         conn.close()
 
+    def test_target_schema_version_is_two(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 2
+
+    def test_fresh_schema_contains_nullable_password_column(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        configure_connection(conn)
+        initialize_database(conn)
+
+        assert PASSWORD_COLUMN in _account_columns(conn)
+
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA table_info(accounts);")
+        columns = {row[1]: row for row in cursor.fetchall()}
+        cursor.close()
+        conn.close()
+
+        column = columns[PASSWORD_COLUMN]
+        assert column[2].upper() == "BLOB"
+        assert column[3] == 0
+        assert column[4] is None
+
     def test_migration_idempotent(self) -> None:
         conn = sqlite3.connect(":memory:")
         configure_connection(conn)
@@ -45,6 +101,7 @@ class TestSqliteMigrations:
 
         initialize_database(conn)
         assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
+        assert PASSWORD_COLUMN in _account_columns(conn)
         conn.close()
 
     def test_higher_version_raises_database_corrupted(self) -> None:
@@ -56,4 +113,123 @@ class TestSqliteMigrations:
             initialize_database(conn)
 
         assert "higher than supported target" in str(exc_info.value)
+        conn.close()
+
+
+@pytest.mark.integration
+class TestVersionOneToVersionTwoMigration:
+    """Verify the v1 to v2 upgrade adds the password column without losing data."""
+
+    def test_migration_upgrades_version_and_preserves_existing_rows(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "legacy_v1.db"
+        conn = _create_v1_database(db_path)
+        assert get_schema_version(conn) == 1
+        assert PASSWORD_COLUMN not in _account_columns(conn)
+
+        _insert_v1_account(conn, "legacy.one@outlook.com", "Legacy One", b"legacy-token-one")
+        _insert_v1_account(conn, "legacy.two@outlook.com", "Legacy Two", None)
+
+        initialize_database(conn)
+
+        assert get_schema_version(conn) == 2
+        assert PASSWORD_COLUMN in _account_columns(conn)
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT identifier, display_name, encrypted_secret_blob, "
+            f"{PASSWORD_COLUMN} FROM accounts ORDER BY id ASC;"
+        )
+        rows = cursor.fetchall()
+        cursor.close()
+
+        assert len(rows) == 2
+        assert rows[0]["identifier"] == "legacy.one@outlook.com"
+        assert rows[0]["display_name"] == "Legacy One"
+        assert bytes(rows[0]["encrypted_secret_blob"]) == b"legacy-token-one"
+        assert rows[0][PASSWORD_COLUMN] is None
+        assert rows[1]["identifier"] == "legacy.two@outlook.com"
+        assert rows[1]["encrypted_secret_blob"] is None
+        assert rows[1][PASSWORD_COLUMN] is None
+        conn.close()
+
+    def test_migrated_database_persists_upgrade_on_reopen(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "reopen_v1.db"
+        conn = _create_v1_database(db_path)
+        _insert_v1_account(conn, "reopen@outlook.com", "Reopen", None)
+        initialize_database(conn)
+        conn.close()
+
+        reopened = create_connection(db_path)
+        try:
+            assert get_schema_version(reopened) == 2
+            assert PASSWORD_COLUMN in _account_columns(reopened)
+            row = reopened.execute(
+                "SELECT identifier FROM accounts WHERE identifier = ?;",
+                ("reopen@outlook.com",),
+            ).fetchone()
+            assert row is not None
+            assert row["identifier"] == "reopen@outlook.com"
+        finally:
+            reopened.close()
+
+    def test_migrated_database_accepts_password_ciphertext(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "write_after_migration.db"
+        conn = _create_v1_database(db_path)
+        _insert_v1_account(conn, "write.after@outlook.com", "Write After", None)
+        initialize_database(conn)
+
+        ciphertext = b"\x00\x01migrated-password-ciphertext\xff"
+        cursor = conn.cursor()
+        cursor.execute(
+            f"UPDATE accounts SET {PASSWORD_COLUMN} = ? WHERE identifier = ?;",
+            (ciphertext, "write.after@outlook.com"),
+        )
+        cursor.close()
+
+        cursor = conn.cursor()
+        cursor.execute(
+            f"SELECT {PASSWORD_COLUMN} FROM accounts WHERE identifier = ?;",
+            ("write.after@outlook.com",),
+        )
+        row = cursor.fetchone()
+        cursor.close()
+        conn.close()
+
+        assert row is not None
+        assert bytes(row[PASSWORD_COLUMN]) == ciphertext
+
+    def test_migration_is_safe_when_password_column_already_exists(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "partial_v1.db"
+        conn = _create_v1_database(db_path)
+        conn.execute(f"ALTER TABLE accounts ADD COLUMN {PASSWORD_COLUMN} BLOB NULL;")
+        conn.execute(
+            "INSERT INTO accounts (identifier, display_name, encrypted_password_blob) "
+            "VALUES (?, ?, ?);",
+            ("partial.migration@outlook.com", "Partial", b"existing-ciphertext"),
+        )
+        set_schema_version(conn, 1)
+
+        initialize_database(conn)
+
+        assert get_schema_version(conn) == 2
+        assert PASSWORD_COLUMN in _account_columns(conn)
+        row = conn.execute(
+            f"SELECT display_name, {PASSWORD_COLUMN} FROM accounts WHERE identifier = ?;",
+            ("partial.migration@outlook.com",),
+        ).fetchone()
+        assert row is not None
+        assert row["display_name"] == "Partial"
+        assert bytes(row[PASSWORD_COLUMN]) == b"existing-ciphertext"
+        conn.close()
+
+    def test_migration_of_empty_v1_database(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "empty_v1.db"
+        conn = _create_v1_database(db_path)
+
+        initialize_database(conn)
+
+        assert get_schema_version(conn) == 2
+        assert PASSWORD_COLUMN in _account_columns(conn)
+        count = conn.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
+        assert count == 0
         conn.close()
