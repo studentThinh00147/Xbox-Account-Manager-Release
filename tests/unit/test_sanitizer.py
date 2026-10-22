@@ -199,3 +199,101 @@ class TestJsonPayloadPasswordJson:
         assert "FullPayload!Secret" not in sanitized
         assert "client-secret-value" not in sanitized
         assert REDACTED_PASSWORD in sanitized
+
+
+@pytest.mark.unit
+class TestMicrosoftDelegateTokenRedaction:
+    """Verify MSADELEGATE bearer tokens and PPFT anti-forgery values never leak."""
+
+    def test_redacts_msadelegate_authorization_header(self) -> None:
+        text = (
+            "Authorization: MSADELEGATE1.0=PIFD.AQABAAEAAAD.abcdef-GHIJ_1234"
+            " Origin: https://account.microsoft.com"
+        )
+
+        sanitized = mask_token_patterns(text)
+
+        assert sanitized == (
+            "Authorization: MSADELEGATE1.0=[REDACTED_DELEGATE_TOKEN]"
+            " Origin: https://account.microsoft.com"
+        )
+        assert "PIFD.AQABAAEAAAD" not in sanitized
+
+    def test_redacts_delegate_token_case_insensitively(self) -> None:
+        sanitized = mask_token_patterns("authorization: msadelegate1.0=pifd.LowerCaseToken")
+
+        assert "pifd.LowerCaseToken" not in sanitized
+        assert "[REDACTED_DELEGATE_TOKEN]" in sanitized
+
+    def test_redacts_delegate_token_inside_json_headers(self) -> None:
+        text = '{"Authorization": "MSADELEGATE1.0=PIFD.JsonHeader.Token", "Accept": "*/*"}'
+
+        sanitized = mask_token_patterns(text)
+
+        assert "PIFD.JsonHeader.Token" not in sanitized
+        assert "[REDACTED_DELEGATE_TOKEN]" in sanitized
+        assert '"Accept": "*/*"' in sanitized
+
+    def test_redacts_delegate_token_in_sanitized_error_message(self) -> None:
+        message = (
+            "HTTP 401 for GET paymentinstruments.mp.microsoft.com with "
+            "Authorization: MSADELEGATE1.0=PIFD.LeakedDelegation.Token"
+        )
+
+        sanitized = sanitize_error_message(message)
+
+        assert "PIFD.LeakedDelegation.Token" not in sanitized
+        assert "MSADELEGATE1.0=[REDACTED_DELEGATE_TOKEN]" in sanitized
+
+    def test_redacts_ppft_assignment_in_form_data(self) -> None:
+        body = "login=gamer%40outlook.com&loginfmt=gamer%40outlook.com&PPFT=PPFT_VALUE_123&b=1"
+
+        sanitized = mask_token_patterns(body)
+
+        assert "PPFT_VALUE_123" not in sanitized
+        assert "PPFT=[REDACTED_PPFT]" in sanitized
+        assert "b=1" in sanitized
+
+    def test_redacts_ppft_key_value_log_line(self) -> None:
+        sanitized = mask_token_patterns("extracted PPFT: AntiForgeryTokenValue! and urlPost")
+
+        assert "AntiForgeryTokenValue!" not in sanitized
+        assert "PPFT: [REDACTED_PPFT]" in sanitized
+
+    def test_redacts_ppft_lowercase_marker(self) -> None:
+        sanitized = mask_token_patterns("ppft=lowercase_token_value")
+
+        assert "lowercase_token_value" not in sanitized
+        assert "[REDACTED_PPFT]" in sanitized
+
+    def test_full_login_payload_redacts_ppft_and_password(self) -> None:
+        body = (
+            "login=target%40outlook.com&loginfmt=target%40outlook.com"
+            "&passwd=Form!Password99&PPFT=PPFT.Session.Token"
+        )
+
+        sanitized = mask_token_patterns(body)
+
+        assert "Form!Password99" not in sanitized
+        assert "PPFT.Session.Token" not in sanitized
+        assert "target%40outlook.com" in sanitized
+        assert "[REDACTED_PPFT]" in sanitized
+        assert REDACTED_PASSWORD in sanitized
+
+    def test_redacts_delegate_and_ppft_together(self) -> None:
+        text = (
+            "headers={'Authorization': 'MSADELEGATE1.0=PIFD.Token.Value'} "
+            "body=loginfmt=user%40outlook.com&PPFT=PPFT_TOKEN"
+        )
+
+        sanitized = mask_token_patterns(text)
+
+        assert "PIFD.Token.Value" not in sanitized
+        assert "PPFT_TOKEN" not in sanitized
+        assert "[REDACTED_DELEGATE_TOKEN]" in sanitized
+        assert "[REDACTED_PPFT]" in sanitized
+
+    def test_preserves_non_secret_authorization_schemes(self) -> None:
+        text = "Authorization: Basic dXNlcjpwYXNz"
+
+        assert mask_token_patterns(text) == text

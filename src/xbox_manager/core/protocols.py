@@ -175,3 +175,10 @@ class BalanceSourceProtocol(Protocol):
     ) -> tuple[float | None, str | None, BalanceSource]:
         """Retrieve balance amount, 3-char currency, and source for account."""
         ...
+
+
+@runtime_checkable
+class SessionHarvesterProtocol(Protocol):
+    async def harvest_session(self, identifier: str, password: str) -> dict[str, str]: ...
+
+    async def close(self) -> None: ...

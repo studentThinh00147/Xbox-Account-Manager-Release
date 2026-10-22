@@ -8,6 +8,8 @@ import re
 
 _JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+")
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9_\-\.]+")
+_DELEGATE_PATTERN = re.compile(r"(?i)\bMSADELEGATE1\.0=[A-Za-z0-9_\-\.]+")
+_PPFT_PATTERN = re.compile(r"(?i)(\bPPFT\s*[=:]\s*)[^&\s\"']+")
 _COOKIE_PATTERN = re.compile(r"(?i)\b(Cookie|Set-Cookie):\s*[^\r\n]+")
 _PASSWORD_JSON_PATTERN = re.compile(
     r'(?i)(["\'](?:password|passwd|pwd|secret|client_secret)["\']\s*[:=]\s*)'
@@ -44,6 +46,8 @@ def mask_token_patterns(text: str) -> str:
 
     sanitized = _JWT_PATTERN.sub("[REDACTED_JWT]", text)
     sanitized = _BEARER_PATTERN.sub("Bearer [REDACTED_TOKEN]", sanitized)
+    sanitized = _DELEGATE_PATTERN.sub("MSADELEGATE1.0=[REDACTED_DELEGATE_TOKEN]", sanitized)
+    sanitized = _PPFT_PATTERN.sub(r"\1[REDACTED_PPFT]", sanitized)
     sanitized = _COOKIE_PATTERN.sub("Cookie: [REDACTED]", sanitized)
     sanitized = _CREDENTIAL_PAIR_PATTERN.sub(r"\1[REDACTED_PASSWORD]", sanitized)
     sanitized = _PASSWORD_JSON_PATTERN.sub(r'\1"[REDACTED_PASSWORD]"', sanitized)
