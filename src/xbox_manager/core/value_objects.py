@@ -19,6 +19,7 @@ class AccountSortField(StrEnum):
     ID = "id"
     IDENTIFIER = "identifier"
     DISPLAY_NAME = "display_name"
+    COUNTRY = "country"
     BALANCE_AMOUNT = "balance_amount"
     BALANCE_UPDATED_AT = "balance_updated_at"
     LAST_SYNC_STATUS = "last_sync_status"

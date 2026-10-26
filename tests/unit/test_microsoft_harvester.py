@@ -64,9 +64,11 @@ class FakePage:
         """Create a locator bound to this fake page."""
         return FakeLocator(self, selector)
 
-    async def goto(self, url: str, wait_until: str = "load") -> None:
+    async def goto(self, url: str, wait_until: str = "load", timeout: float | None = None) -> None:
         """Navigate unless a simulated failure is configured."""
         self.actions.append(("goto", f"{url}:{wait_until}"))
+        if timeout is not None and timeout <= 0:
+            raise TimeoutError("Simulated navigation timeout")
         if self.goto_error is not None:
             raise self.goto_error
 
@@ -118,8 +120,10 @@ class FakeContext:
         """Return the single page bound to this context."""
         return self.page
 
-    async def cookies(self) -> list[dict[str, str]]:
+    async def cookies(self, urls: list[str] | None = None) -> list[dict[str, str]]:
         """Return the configured cookie jar."""
+        if urls is not None and not urls:
+            return []
         return self.jar
 
     async def close(self) -> None:

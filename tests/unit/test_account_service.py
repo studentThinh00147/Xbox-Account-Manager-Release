@@ -100,6 +100,13 @@ class InMemoryAccountRepository:
     def list_identifiers(self) -> list[str]:
         return sorted(account.identifier for account in self._accounts.values())
 
+    def list_distinct_countries(self) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        for account in self._accounts.values():
+            if account.country is not None:
+                counts[account.country] = counts.get(account.country, 0) + 1
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
     def _apply_filters(self, filter_dto: AccountFilterDTO) -> list[Account]:
         results = self.list_all()
 
@@ -121,6 +128,15 @@ class InMemoryAccountRepository:
         if filter_dto.auth_state is not None:
             results = [
                 account for account in results if account.auth_state == filter_dto.auth_state
+            ]
+
+        if filter_dto.display_name and filter_dto.display_name.strip():
+            display_query = filter_dto.display_name.strip().lower()
+            results = [
+                account
+                for account in results
+                if account.display_name is not None
+                and display_query in account.display_name.lower()
             ]
 
         if filter_dto.tag and filter_dto.tag.strip():
@@ -296,6 +312,14 @@ class InMemoryAccountRepository:
     def delete(self, account_id: int) -> bool:
         return self._accounts.pop(account_id, None) is not None
 
+    def delete_by_identifier(self, identifier: str) -> bool:
+        normalized = identifier.strip().lower()
+        for account_id, stored in list(self._accounts.items()):
+            if stored.identifier == normalized:
+                del self._accounts[account_id]
+                return True
+        return False
+
     def delete_bulk(self, account_ids: list[int]) -> int:
         deleted = 0
         for account_id in account_ids:
@@ -311,6 +335,8 @@ class InMemoryAccountRepository:
         updated_at: datetime | None,
         source: BalanceSource | None,
         status: SyncStatus,
+        country: str | None = None,
+        display_name: str | None = None,
     ) -> None:
         stored = self._accounts.get(account_id)
         if stored is None:
@@ -320,6 +346,10 @@ class InMemoryAccountRepository:
         stored.balance_updated_at = updated_at
         stored.balance_source = source
         stored.last_sync_status = status
+        if country is not None:
+            stored.country = country.upper()
+        if display_name is not None:
+            stored.display_name = display_name
 
     def batch_update_balances(self, updates: list[AccountBalanceUpdateDTO]) -> None:
         for update in updates:
@@ -564,14 +594,13 @@ class TestAccountService:
     def test_list_accounts_returns_all_in_order(
         self, service: AccountService, repository: InMemoryAccountRepository
     ) -> None:
-        assert service.list_accounts() == []
+        assert repository.list_all() == []
 
         first = service.create_account(AccountCreateDTO(identifier="first@outlook.com"))
         second = service.create_account(AccountCreateDTO(identifier="second@outlook.com"))
 
-        accounts = service.list_accounts()
+        accounts = repository.list_all()
         assert [account.id for account in accounts] == [first.id, second.id]
-        assert repository.list_all() == accounts
 
     def test_update_account_info_only_modifies_user_fields(
         self,
@@ -753,26 +782,28 @@ class TestAccountService:
         repository.update(alpha_record)
         repository.update(beta_record)
 
-        assert [account.identifier for account in service.list_accounts()] == [
+        assert [account.identifier for account in repository.list_all()] == [
             "alpha.gamer@outlook.com",
             "beta.gamer@outlook.com",
             "gamma@outlook.com",
         ]
 
-        query_result = service.search_accounts(AccountFilterDTO(search_query="alpha"))
+        query_result = repository.search_and_filter(AccountFilterDTO(search_query="alpha"))
         assert [account.id for account in query_result] == [alpha.id, gamma.id]
         assert repository.last_filter == AccountFilterDTO(search_query="alpha")
 
-        sync_result = service.search_accounts(AccountFilterDTO(sync_status=SyncStatus.FAILED))
+        sync_result = repository.search_and_filter(AccountFilterDTO(sync_status=SyncStatus.FAILED))
         assert [account.id for account in sync_result] == [beta.id]
 
-        auth_result = service.search_accounts(AccountFilterDTO(auth_state=AuthState.NEEDS_REAUTH))
+        auth_result = repository.search_and_filter(
+            AccountFilterDTO(auth_state=AuthState.NEEDS_REAUTH)
+        )
         assert [account.id for account in auth_result] == [beta.id]
 
-        tag_result = service.search_accounts(AccountFilterDTO(tag="VIP"))
+        tag_result = repository.search_and_filter(AccountFilterDTO(tag="VIP"))
         assert [account.id for account in tag_result] == [alpha.id]
 
-        combined_result = service.search_accounts(
+        combined_result = repository.search_and_filter(
             AccountFilterDTO(
                 search_query="gamer",
                 sync_status=SyncStatus.SUCCESS,
@@ -782,11 +813,11 @@ class TestAccountService:
         )
         assert [account.id for account in combined_result] == [alpha.id]
 
-        assert service.search_accounts(AccountFilterDTO()) == service.list_accounts()
-        assert service.search_accounts(AccountFilterDTO(search_query="   ")) == (
-            service.list_accounts()
+        assert repository.search_and_filter(AccountFilterDTO()) == repository.list_all()
+        assert repository.search_and_filter(AccountFilterDTO(search_query="   ")) == (
+            repository.list_all()
         )
-        assert service.search_accounts(AccountFilterDTO(search_query="no-match")) == []
+        assert repository.search_and_filter(AccountFilterDTO(search_query="no-match")) == []
 
     def test_search_accounts_page_returns_total_and_items(
         self,
@@ -1470,3 +1501,106 @@ class TestAccountPasswordUseCases:
         assert "has_password=True" in caplog.text
         assert "log.guard@outlook.com" not in caplog.text
         assert "lo***@outlook.com" in caplog.text
+
+    def test_list_distinct_countries(self, service: AccountService) -> None:
+        service.create_account(AccountCreateDTO(identifier="us@outlook.com"))
+        summary = service.list_distinct_countries()
+        assert isinstance(summary, list)
+
+    def test_import_credentials_bulk_parsing(self, service: AccountService) -> None:
+        lines = [
+            "valid.one@outlook.com:Pass123",
+            "valid.two@outlook.com,Pass456",
+            "invalid-line-without-separator",
+            "valid.one@outlook.com:DuplicatePass",
+        ]
+        inserted, dupes, errors = service.import_credentials_bulk(lines)
+        assert inserted == 2
+        assert dupes == 1
+        assert len(errors) == 1
+        assert "Row 3" in errors[0]
+
+    def test_list_distinct_countries_returns_counts_per_country(
+        self,
+        service: AccountService,
+        repository: InMemoryAccountRepository,
+    ) -> None:
+        repository.create(Account(identifier="us.one@outlook.com", country="US"))
+        repository.create(Account(identifier="us.two@outlook.com", country="US"))
+        repository.create(Account(identifier="ca.one@outlook.com", country="CA"))
+
+        assert service.list_distinct_countries() == [("US", 2), ("CA", 1)]
+
+    def test_create_bulk_with_mixed_dtos(self, service: AccountService) -> None:
+        items: list[AccountBatchItemDTO | AccountCreateDTO] = [
+            AccountCreateDTO(identifier="one@outlook.com", password="Pass1", display_name="One"),
+            AccountBatchItemDTO(identifier="two@outlook.com", password="Pass2", display_name="Two"),
+        ]
+        inserted, dupes, errors = service.create_bulk(items)
+        assert inserted == 2
+        assert dupes == 0
+        assert errors == []
+
+    def test_update_by_identifier_found_and_not_found(self, service: AccountService) -> None:
+        service.create_account(
+            AccountCreateDTO(identifier="edit.me@outlook.com", display_name="Before")
+        )
+        updated = service.update_by_identifier(
+            "edit.me@outlook.com", AccountUpdateDTO(display_name="After")
+        )
+        assert updated.display_name == "After"
+
+        with pytest.raises(RecordNotFoundError):
+            service.update_by_identifier(
+                "nonexistent@outlook.com", AccountUpdateDTO(display_name="Never")
+            )
+
+    def test_delete_by_identifier_found_and_not_found(self, service: AccountService) -> None:
+        service.create_account(AccountCreateDTO(identifier="delete.me@outlook.com"))
+        assert service.delete_by_identifier("delete.me@outlook.com") is True
+        assert service.get_by_identifier("delete.me@outlook.com") is None
+
+        with pytest.raises(RecordNotFoundError):
+            service.delete_by_identifier("delete.me@outlook.com")
+
+    def test_delete_accounts_bulk_by_identifiers(self, service: AccountService) -> None:
+        service.create_account(AccountCreateDTO(identifier="del1@outlook.com"))
+        service.create_account(AccountCreateDTO(identifier="del2@outlook.com"))
+        deleted = service.delete_accounts_bulk_by_identifiers(
+            ["del1@outlook.com", "del2@outlook.com", "unknown@outlook.com"]
+        )
+        assert deleted == 2
+        assert service.get_by_identifier("del1@outlook.com") is None
+        assert service.get_by_identifier("del2@outlook.com") is None
+
+    def test_password_operations_by_identifier(self, service: AccountService) -> None:
+        service.create_account(
+            AccountCreateDTO(identifier="secret.user@outlook.com", password="OldPassword!")
+        )
+        assert service.get_password_by_identifier("secret.user@outlook.com") == "OldPassword!"
+
+        service.update_password_by_identifier("secret.user@outlook.com", "NewPassword!")
+        assert service.get_password_by_identifier("secret.user@outlook.com") == "NewPassword!"
+
+        service.clear_password_by_identifier("secret.user@outlook.com")
+        assert service.get_password_by_identifier("secret.user@outlook.com") is None
+
+        with pytest.raises(RecordNotFoundError):
+            service.get_password_by_identifier("ghost@outlook.com")
+
+        with pytest.raises(RecordNotFoundError):
+            service.update_password_by_identifier("ghost@outlook.com", "Pass")
+
+        with pytest.raises(RecordNotFoundError):
+            service.clear_password_by_identifier("ghost@outlook.com")
+
+    def test_search_accounts_by_display_name_filter(self, service: AccountService) -> None:
+        service.create_account(
+            AccountCreateDTO(identifier="u1@outlook.com", display_name="Alice Wonder")
+        )
+        service.create_account(
+            AccountCreateDTO(identifier="u2@outlook.com", display_name="Bob Builder")
+        )
+        page = service.search_accounts_page(AccountFilterDTO(display_name="Alice"))
+        assert page.total == 1
+        assert page.items[0].identifier == "u1@outlook.com"

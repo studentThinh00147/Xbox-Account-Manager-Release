@@ -14,6 +14,7 @@ class MicrosoftSessionData:
     pifd_token: str | None = None
     pifd_expires_at: str | None = None
     country_code: str | None = None
+    country_checked: bool = False
 
     def has_authenticated_cookies(self) -> bool:
         return CookieAuthenticityGate.is_authenticated_session(self.cookies)
@@ -21,9 +22,10 @@ class MicrosoftSessionData:
     def serialize(self) -> bytes:
         payload = {
             "cookies": self.cookies,
-            "pifd_token": self.pifd_token,
-            "pifd_expires_at": self.pifd_expires_at,
+            "country_checked": self.country_checked,
             "country_code": self.country_code,
+            "pifd_expires_at": self.pifd_expires_at,
+            "pifd_token": self.pifd_token,
         }
         return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
@@ -40,11 +42,12 @@ class MicrosoftSessionData:
         token = decoded.get("pifd_token")
         expiry = decoded.get("pifd_expires_at")
         country = decoded.get("country_code")
+        country_checked = decoded.get("country_checked", False)
         if any(
             value is not None and not isinstance(value, str) for value in (token, expiry, country)
-        ):
+        ) or not isinstance(country_checked, bool):
             raise ValueError("Microsoft session metadata has an invalid shape.")
-        return cls(dict(cookies), token, expiry, country)
+        return cls(dict(cookies), token, expiry, country, country_checked)
 
     def token_is_valid(self, minimum_remaining_seconds: int = 300) -> bool:
         if self.pifd_token is None or self.pifd_expires_at is None:

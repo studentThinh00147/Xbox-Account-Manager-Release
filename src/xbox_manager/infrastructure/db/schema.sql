@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     id                      INTEGER PRIMARY KEY AUTOINCREMENT,
     identifier              TEXT NOT NULL COLLATE NOCASE,
     display_name            TEXT NULL,
+    country                 TEXT NULL CHECK (country IS NULL OR length(country) <= 10),
     note                    TEXT NULL,
     tags                    TEXT NULL,
     auth_state              TEXT NOT NULL DEFAULT 'NOT_AUTHENTICATED',
@@ -106,6 +107,12 @@ ON accounts(last_sync_status);
 
 CREATE INDEX IF NOT EXISTS idx_accounts_balance_updated_at
 ON accounts(balance_updated_at);
+
+CREATE INDEX IF NOT EXISTS idx_accounts_country
+ON accounts(country) WHERE country IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_accounts_balance_amount
+ON accounts(balance_amount);
 
 CREATE INDEX IF NOT EXISTS idx_accounts_tags
 ON accounts(tags) WHERE tags IS NOT NULL;

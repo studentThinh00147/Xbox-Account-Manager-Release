@@ -40,6 +40,8 @@ class AccountRepositoryProtocol(Protocol):
 
     def list_identifiers(self) -> list[str]: ...
 
+    def list_distinct_countries(self) -> list[tuple[str, int]]: ...
+
     def search_and_filter_rows(
         self,
         filter_dto: AccountFilterDTO,
@@ -96,6 +98,10 @@ class AccountRepositoryProtocol(Protocol):
         """Delete an account by ID with cascading deletion of related errors."""
         ...
 
+    def delete_by_identifier(self, identifier: str) -> bool:
+        """Delete an account by identifier with cascading deletion of related errors."""
+        ...
+
     def delete_bulk(self, account_ids: list[int]) -> int:
         """Delete multiple accounts by IDs with cascading deletion of related errors."""
         ...
@@ -108,6 +114,8 @@ class AccountRepositoryProtocol(Protocol):
         updated_at: datetime | None,
         source: BalanceSource | None,
         status: SyncStatus,
+        country: str | None = None,
+        display_name: str | None = None,
     ) -> None:
         """Update balance and sync status for a single account."""
         ...

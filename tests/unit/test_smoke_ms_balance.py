@@ -28,6 +28,7 @@ class FakeAdapter:
     def __init__(self, *args: object, **kwargs: object) -> None:
         self.args = args
         self.kwargs = kwargs
+        self.closed = False
 
     async def fetch_balance(
         self, account: Account
@@ -35,6 +36,9 @@ class FakeAdapter:
         """Return a fixed stored value for the supplied account."""
         assert account.identifier == "gamer@outlook.com"
         return (1.25, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 def _run_smoke(monkeypatch: pytest.MonkeyPatch, extra_arguments: list[str]) -> list[bool]:
@@ -145,3 +149,16 @@ def test_no_harvest_flag_skips_harvester_construction(monkeypatch: pytest.Monkey
     created_headless = _run_smoke(monkeypatch, [])
 
     assert created_headless == []
+
+
+@pytest.mark.unit
+def test_smoke_flow_audit_and_adapter_close(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run_smoke(monkeypatch, [])
+    captured = capsys.readouterr().out
+    assert "[FLOW AUDIT] Fast Path Auth:" in captured
+    assert "[FLOW AUDIT] JWT Profile Extraction:" in captured
+    assert "[FLOW AUDIT] Fallback Address API:" in captured
+    assert "[FLOW AUDIT] Balance API:" in captured
+    assert "[FLOW AUDIT] Transport Closed: YES" in captured

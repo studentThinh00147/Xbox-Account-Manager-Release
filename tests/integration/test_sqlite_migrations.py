@@ -71,8 +71,8 @@ class TestSqliteMigrations:
         cursor.close()
         conn.close()
 
-    def test_target_schema_version_is_two(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 2
+    def test_target_schema_version_is_three(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 3
 
     def test_fresh_schema_contains_nullable_password_column(self) -> None:
         conn = sqlite3.connect(":memory:")
@@ -131,7 +131,7 @@ class TestVersionOneToVersionTwoMigration:
 
         initialize_database(conn)
 
-        assert get_schema_version(conn) == 2
+        assert get_schema_version(conn) == 3
         assert PASSWORD_COLUMN in _account_columns(conn)
 
         cursor = conn.cursor()
@@ -161,7 +161,7 @@ class TestVersionOneToVersionTwoMigration:
 
         reopened = create_connection(db_path)
         try:
-            assert get_schema_version(reopened) == 2
+            assert get_schema_version(reopened) == 3
             assert PASSWORD_COLUMN in _account_columns(reopened)
             row = reopened.execute(
                 "SELECT identifier FROM accounts WHERE identifier = ?;",
@@ -211,7 +211,7 @@ class TestVersionOneToVersionTwoMigration:
 
         initialize_database(conn)
 
-        assert get_schema_version(conn) == 2
+        assert get_schema_version(conn) == 3
         assert PASSWORD_COLUMN in _account_columns(conn)
         row = conn.execute(
             f"SELECT display_name, {PASSWORD_COLUMN} FROM accounts WHERE identifier = ?;",
@@ -228,7 +228,7 @@ class TestVersionOneToVersionTwoMigration:
 
         initialize_database(conn)
 
-        assert get_schema_version(conn) == 2
+        assert get_schema_version(conn) == 3
         assert PASSWORD_COLUMN in _account_columns(conn)
         count = conn.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
         assert count == 0

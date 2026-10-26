@@ -3,6 +3,7 @@
 import pytest
 
 from xbox_manager.core.exceptions import (
+    AccessDeniedError,
     AccountDuplicateError,
     AppError,
     AuthenticationError,
@@ -17,6 +18,7 @@ from xbox_manager.core.exceptions import (
     RecordNotFoundError,
     SecurityError,
     TokenExpiredError,
+    UntrustedRedirectError,
     ValidationError,
 )
 
@@ -52,6 +54,16 @@ class TestExceptionHierarchy:
         err = RateLimitedError("Too many requests", retry_after_seconds=60)
         assert err.retry_after_seconds == 60
         assert issubclass(RateLimitedError, BalanceApiError)
+
+    def test_access_denied_is_not_authentication_failure(self) -> None:
+        err = AccessDeniedError("Blocked by WAF", retry_after_seconds=30)
+
+        assert err.retry_after_seconds == 30
+        assert issubclass(AccessDeniedError, BalanceApiError)
+        assert not issubclass(AccessDeniedError, AuthenticationError)
+
+    def test_untrusted_redirect_is_security_error(self) -> None:
+        assert issubclass(UntrustedRedirectError, SecurityError)
 
     def test_cancellation_error(self) -> None:
         err = OperationCancelledError("Sync was cancelled by user")

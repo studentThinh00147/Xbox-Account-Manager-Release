@@ -87,13 +87,8 @@ class AccountService:
         """Find an account by a normalized identifier."""
         return self._repo.get_by_identifier(identifier.strip().lower())
 
-    def list_accounts(self) -> list[Account]:
-        """Return all accounts in repository order."""
-        return self._repo.list_all()
-
-    def search_accounts(self, filter_dto: AccountFilterDTO) -> list[Account]:
-        """Search and filter accounts using repository query support."""
-        return self._repo.search_and_filter(filter_dto)
+    def list_distinct_countries(self) -> list[tuple[str, int]]:
+        return self._repo.list_distinct_countries()
 
     def search_accounts_page(
         self,
@@ -138,6 +133,12 @@ class AccountService:
         self._logger.info("Updated account %s", mask_email(updated_account.identifier))
         return updated_account
 
+    def update_by_identifier(self, identifier: str, dto: AccountUpdateDTO) -> Account:
+        account = self.get_by_identifier(identifier)
+        if account is None or account.id is None:
+            raise RecordNotFoundError(f"Account with identifier '{identifier}' not found.")
+        return self.update_account_info(account.id, dto)
+
     def delete_account(self, account_id: int) -> bool:
         """Delete an account and its encrypted credentials."""
         account = self.get_account(account_id)
@@ -151,6 +152,20 @@ class AccountService:
         if not valid_ids:
             return 0
         return self._repo.delete_bulk(valid_ids)
+
+    def delete_by_identifier(self, identifier: str) -> bool:
+        account = self.get_by_identifier(identifier)
+        if account is None or account.id is None:
+            raise RecordNotFoundError(f"Account with identifier '{identifier}' not found.")
+        return self.delete_account(account.id)
+
+    def delete_accounts_bulk_by_identifiers(self, identifiers: list[str]) -> int:
+        valid_ids: list[int] = []
+        for identifier in identifiers:
+            account = self.get_by_identifier(identifier)
+            if account is not None and account.id is not None:
+                valid_ids.append(account.id)
+        return self.delete_accounts_bulk(valid_ids)
 
     def update_auth_credentials(self, account_id: int, token_bytes: bytes) -> Account:
         """Encrypt and persist authentication credentials for an account."""
@@ -170,6 +185,12 @@ class AccountService:
         self._repo.update_password_blob(account_id, encrypted_password_blob)
         return self.get_account(account_id)
 
+    def update_password_by_identifier(self, identifier: str, new_password: str) -> Account:
+        account = self.get_by_identifier(identifier)
+        if account is None or account.id is None:
+            raise RecordNotFoundError(f"Account with identifier '{identifier}' not found.")
+        return self.update_account_password(account.id, new_password)
+
     def clear_account_password(self, account_id: int) -> Account:
         account = self.get_account(account_id)
         if not self._repo.clear_password_blob(account_id):
@@ -177,12 +198,24 @@ class AccountService:
         self._logger.info("Cleared password for account %s", mask_email(account.identifier))
         return self.get_account(account_id)
 
+    def clear_password_by_identifier(self, identifier: str) -> Account:
+        account = self.get_by_identifier(identifier)
+        if account is None or account.id is None:
+            raise RecordNotFoundError(f"Account with identifier '{identifier}' not found.")
+        return self.clear_account_password(account.id)
+
     def get_account_password(self, account_id: int) -> str | None:
         """Decrypt the password for one account when an authentication worker needs it."""
         account = self.get_account(account_id)
         if account.encrypted_password_blob is None:
             return None
         return self._secret_store.decrypt(account.encrypted_password_blob).decode("utf-8")
+
+    def get_password_by_identifier(self, identifier: str) -> str | None:
+        account = self.get_by_identifier(identifier)
+        if account is None or account.id is None:
+            raise RecordNotFoundError(f"Account with identifier '{identifier}' not found.")
+        return self.get_account_password(account.id)
 
     def import_accounts_bulk(
         self,
@@ -232,6 +265,64 @@ class AccountService:
         inserted_count, skipped_count = self._repo.create_bulk_ignore_duplicates(accounts_to_create)
         duplicate_count += skipped_count
         return inserted_count, duplicate_count, validation_errors
+
+    def create_bulk(
+        self,
+        items: list[AccountBatchItemDTO | AccountCreateDTO],
+    ) -> tuple[int, int, list[str]]:
+        batch_dtos = [
+            AccountBatchItemDTO(
+                identifier=item.identifier,
+                password=item.password,
+                display_name=item.display_name,
+                note=item.note,
+                tags=item.tags,
+            )
+            if isinstance(item, AccountCreateDTO)
+            else item
+            for item in items
+        ]
+        return self.import_accounts_bulk(batch_dtos)
+
+    def import_credentials_bulk(self, lines: list[str]) -> tuple[int, int, list[str]]:
+        accounts_to_create: list[Account] = []
+        error_lines: list[str] = []
+        for index, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            delimiters = [(line.find(delimiter), delimiter) for delimiter in (":", ",", "\t", ";")]
+            delimiters = [(idx, delimiter) for idx, delimiter in delimiters if idx >= 0]
+            if not delimiters:
+                error_lines.append(f"Row {index}: Missing delimiter")
+                continue
+            delimiter_index, delimiter = min(delimiters)
+            identifier = line[:delimiter_index].strip().lower()
+            password = line[delimiter_index + len(delimiter) :].strip()
+            try:
+                if (
+                    not identifier
+                    or len(identifier) > MAX_IDENTIFIER_LENGTH
+                    or "@" not in identifier
+                ):
+                    raise InvalidIdentifierError("Account identifier is empty or invalid.")
+                encrypted_password_blob = self._encrypt_password(password)
+            except ValidationError as exc:
+                error_lines.append(f"Row {index}: {exc.message}")
+                continue
+            accounts_to_create.append(
+                Account(
+                    identifier=identifier,
+                    encrypted_password_blob=encrypted_password_blob,
+                    auth_state=AuthState.NOT_AUTHENTICATED,
+                    last_sync_status=SyncStatus.IDLE,
+                )
+            )
+        if self._repo.count_accounts() + len(accounts_to_create) > MAX_ACCOUNT_LIMIT:
+            raise AccountLimitExceededError("The maximum of 50000 accounts has been reached.")
+        inserted_count, duplicate_count = self._repo.create_bulk_ignore_duplicates(
+            accounts_to_create
+        )
+        return inserted_count, duplicate_count, error_lines
 
     def clear_auth_credentials(self, account_id: int) -> Account:
         """Remove encrypted credentials and mark the account unauthenticated."""

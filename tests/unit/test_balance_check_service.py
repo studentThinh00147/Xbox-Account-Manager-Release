@@ -1,0 +1,243 @@
+"""Unit tests for bounded balance check orchestration."""
+
+import asyncio
+
+import pytest
+
+from xbox_manager.core.entities import Account
+from xbox_manager.core.exceptions import (
+    AccessDeniedError,
+    AuthenticationError,
+    BalanceApiUnavailableError,
+    RateLimitedError,
+    RecordNotFoundError,
+)
+from xbox_manager.core.value_objects import AuthState, BalanceSource, SyncStatus
+from xbox_manager.infrastructure.microsoft.circuit_breaker import AccountCircuitBreaker
+from xbox_manager.services.balance_check_service import BalanceCheckService
+
+
+class MemoryRepository:
+    def __init__(self, accounts: list[Account]) -> None:
+        self.accounts = {account.id: account for account in accounts}
+        self.updates: list[Account] = []
+
+    def get_by_id(self, account_id: int) -> Account | None:
+        return self.accounts.get(account_id)
+
+    def get_by_identifier(self, identifier: str) -> Account | None:
+        norm = identifier.strip().lower()
+        for account in self.accounts.values():
+            if account.identifier == norm:
+                return account
+        return None
+
+    def update(self, account: Account) -> Account:
+        self.accounts[account.id] = account
+        self.updates.append(account)
+        return account
+
+
+class MockBalanceSource:
+    def __init__(self, result: tuple[float | None, str | None, BalanceSource]) -> None:
+        self.result = result
+        self.error: Exception | None = None
+        self.active = 0
+        self.maximum_active = 0
+        self.calls = 0
+        self.slow_semaphore: asyncio.Semaphore | None = None
+
+    async def fetch_balance(
+        self, account: Account
+    ) -> tuple[float | None, str | None, BalanceSource]:
+        self.calls += 1
+        self.active += 1
+        self.maximum_active = max(self.maximum_active, self.active)
+        await asyncio.sleep(0)
+        self.active -= 1
+        if self.error is not None:
+            raise self.error
+        account.country = "us"
+        account.display_name = "Player"
+        return self.result
+
+
+def make_account(account_id: int = 1) -> Account:
+    return Account(
+        id=account_id,
+        identifier=f"player{account_id}@example.com",
+        balance_amount=14.25,
+        balance_currency="USD",
+        last_sync_status=SyncStatus.SUCCESS,
+    )
+
+
+def test_success_updates_balance_and_profile_fields() -> None:
+    account = make_account()
+    repository = MemoryRepository([account])
+    source = MockBalanceSource((22.5, "eur", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    service = BalanceCheckService(repository, source)
+
+    result = asyncio.run(service.check_account(1))
+
+    assert result.balance_amount == 22.5
+    assert result.balance_currency == "eur"
+    assert result.country == "US"
+    assert result.display_name == "Player"
+    assert result.last_sync_status == SyncStatus.SUCCESS
+    assert len(repository.updates) == 2
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_auth_state"),
+    [
+        (AuthenticationError("expired"), AuthState.NEEDS_REAUTH),
+        (BalanceApiUnavailableError("offline"), AuthState.NOT_AUTHENTICATED),
+        (AccessDeniedError("challenge"), AuthState.NOT_AUTHENTICATED),
+        (RateLimitedError("throttled"), AuthState.NOT_AUTHENTICATED),
+    ],
+)
+def test_failures_preserve_balance_and_set_failed_status(
+    error: Exception, expected_auth_state: AuthState
+) -> None:
+    account = make_account()
+    repository = MemoryRepository([account])
+    source = MockBalanceSource((None, None, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    source.error = error
+    service = BalanceCheckService(repository, source)
+
+    result = asyncio.run(service.check_account(1))
+
+    assert result.balance_amount == 14.25
+    assert result.balance_currency == "USD"
+    assert result.last_sync_status == SyncStatus.FAILED
+    assert result.auth_state == expected_auth_state
+
+
+def test_check_accounts_deduplicates_ids_and_limits_fast_tasks() -> None:
+    accounts = [make_account(index) for index in range(1, 16)]
+    repository = MemoryRepository(accounts)
+    source = MockBalanceSource((1.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    service = BalanceCheckService(repository, source, fast_concurrency=2)
+
+    results = asyncio.run(service.check_accounts([account.id for account in accounts] * 2))
+
+    assert len(results) == len(accounts)
+    assert source.maximum_active <= 2
+    assert source.slow_semaphore is not None
+
+
+def test_repeated_failures_open_account_circuit_breaker() -> None:
+    account = make_account()
+    repository = MemoryRepository([account])
+    source = MockBalanceSource((None, None, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    source.error = AuthenticationError("expired")
+    breaker = AccountCircuitBreaker(failure_threshold=2, cooldown_seconds=60)
+    service = BalanceCheckService(repository, source, circuit_breaker=breaker)
+
+    asyncio.run(service.check_account(1))
+    asyncio.run(service.check_account(1))
+    result = asyncio.run(service.check_account(1))
+
+    assert source.calls == 2
+    assert breaker.is_open(account.identifier) is True
+    assert result.last_sync_status == SyncStatus.FAILED
+
+
+def test_success_resets_account_circuit_breaker() -> None:
+    account = make_account()
+    repository = MemoryRepository([account])
+    source = MockBalanceSource((None, None, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    source.error = AuthenticationError("expired")
+    breaker = AccountCircuitBreaker(failure_threshold=2, cooldown_seconds=60)
+    service = BalanceCheckService(repository, source, circuit_breaker=breaker)
+
+    asyncio.run(service.check_account(1))
+    source.error = None
+    source.result = (5.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
+    asyncio.run(service.check_account(1))
+    source.error = AuthenticationError("expired")
+    asyncio.run(service.check_account(1))
+
+    assert breaker.is_open(account.identifier) is False
+    assert breaker.failure_count(account.identifier) == 1
+
+
+def test_check_account_by_identifier_success_and_not_found() -> None:
+    account = make_account(42)
+    repository = MemoryRepository([account])
+    source = MockBalanceSource((19.99, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    service = BalanceCheckService(repository, source)
+
+    result = asyncio.run(service.check_account_by_identifier("player42@example.com"))
+    assert result.balance_amount == 19.99
+    assert result.last_sync_status == SyncStatus.SUCCESS
+
+    with pytest.raises(RecordNotFoundError):
+        asyncio.run(service.check_account_by_identifier("missing@example.com"))
+
+
+def test_single_check_hybrid_write_immediate() -> None:
+    account = make_account(10)
+    repository = MemoryRepository([account])
+    states_observed: list[SyncStatus] = []
+
+    class StateTrackingSource:
+        def __init__(self) -> None:
+            self.slow_semaphore: asyncio.Semaphore | None = None
+
+        async def fetch_balance(
+            self, acc: Account
+        ) -> tuple[float | None, str | None, BalanceSource]:
+            persisted = repository.get_by_id(acc.id)
+            if persisted is not None:
+                states_observed.append(persisted.last_sync_status)
+            return (50.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
+
+    service = BalanceCheckService(repository, StateTrackingSource())
+    result = asyncio.run(service.check_account(10))
+
+    assert states_observed == [SyncStatus.SYNCING]
+    assert result.last_sync_status == SyncStatus.SUCCESS
+    assert repository.get_by_id(10).last_sync_status == SyncStatus.SUCCESS
+
+
+def test_bulk_check_buffers_and_flushes_remainder() -> None:
+    accounts = [make_account(index) for index in range(1, 6)]
+    repository = MemoryRepository(accounts)
+    source = MockBalanceSource((10.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    service = BalanceCheckService(repository, source, chunk_size=2)
+
+    results = asyncio.run(service.check_accounts([account.id for account in accounts]))
+
+    assert len(results) == 5
+    assert len(repository.updates) == 5
+    for account in accounts:
+        assert repository.get_by_id(account.id).balance_amount == 10.0
+
+
+def test_bulk_check_flushes_remainder_on_partial_failure() -> None:
+    accounts = [make_account(index) for index in range(1, 4)]
+    repository = MemoryRepository(accounts)
+
+    class AbortingSource:
+        def __init__(self) -> None:
+            self.slow_semaphore: asyncio.Semaphore | None = None
+            self.call_count = 0
+
+        async def fetch_balance(
+            self, acc: Account
+        ) -> tuple[float | None, str | None, BalanceSource]:
+            self.call_count += 1
+            if acc.id == 3:
+                raise RuntimeError("Abort execution")
+            return (99.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
+
+    service = BalanceCheckService(repository, AbortingSource(), chunk_size=50)
+
+    results = asyncio.run(service.check_accounts([account.id for account in accounts]))
+
+    assert len(results) == 3
+    assert repository.get_by_id(1).balance_amount == 99.0
+    assert repository.get_by_id(2).balance_amount == 99.0
+    assert repository.get_by_id(3).last_sync_status == SyncStatus.FAILED

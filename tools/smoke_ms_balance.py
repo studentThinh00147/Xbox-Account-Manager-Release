@@ -54,6 +54,7 @@ async def run() -> int:
     harvester = (
         PatchrightSessionHarvester(headless=not arguments.headed) if arguments.harvest else None
     )
+    adapter: MicrosoftBalanceAdapter | None = None
     try:
         adapter = MicrosoftBalanceAdapter(
             store,
@@ -62,33 +63,58 @@ async def run() -> int:
             harvester=harvester,
         )
         amount, currency, _ = await adapter.fetch_balance(account)
-        if arguments.save_session and account.encrypted_secret_blob is not None:
-            arguments.save_session.write_bytes(account.encrypted_secret_blob)
-        print(f"Account: {mask_email(email)}")
-        country = None
         if account.encrypted_secret_blob:
             session_data = MicrosoftSessionData.deserialize(
                 store.decrypt(account.encrypted_secret_blob)
             )
-            country = session_data.country_code
-            if country is None and session_data.pifd_token:
-                country = await adapter._read_country(session_data)
-                if country:
-                    session_data.country_code = country
-                    account.encrypted_secret_blob = store.encrypt(session_data.serialize())
-                    if arguments.save_session:
-                        arguments.save_session.write_bytes(account.encrypted_secret_blob)
-        country_display = country or "unknown"
+            if account.display_name is None and await adapter.enrich_profile(account, session_data):
+                account.encrypted_secret_blob = store.encrypt(session_data.serialize())
+        if arguments.save_session and account.encrypted_secret_blob is not None:
+            arguments.save_session.write_bytes(account.encrypted_secret_blob)
+        print(f"Account: {mask_email(email)}")
+        print(f"Name: {account.display_name or 'unknown'}")
+        print(f"Country: {account.country or 'unknown'}")
         if amount is None:
-            print(f"Stored value: none; country: {country_display}")
+            print("Stored value: none")
         else:
             currency_display = f" {currency}" if currency else ""
-            print(f"Stored value: {amount:.2f}{currency_display}; country: {country_display}")
+            print(f"Stored value: {amount:.2f}{currency_display}")
+        flow_audit = getattr(adapter, "flow_audit", None)
+        fast_path = "YES" if flow_audit and flow_audit.fast_path_auth else "NO"
+        if flow_audit and flow_audit.jwt_profile_extracted:
+            jwt_info = f"YES ({flow_audit.jwt_name or 'None'}, {flow_audit.jwt_country or 'None'})"
+        else:
+            jwt_info = "NO (None, None)"
+        if flow_audit and flow_audit.fallback_address_called:
+            address_info = f"YES ({flow_audit.fallback_address_reason})"
+        else:
+            reason = flow_audit.fallback_address_reason if flow_audit else "Not needed"
+            address_info = f"NO ({reason})"
+        if flow_audit and flow_audit.balance_api_called:
+            balance_display = f"{amount:.2f}" if amount is not None else "None"
+            curr_display = currency or "None"
+            balance_info = f"YES ({balance_display}, {curr_display})"
+        else:
+            balance_display = f"{amount:.2f}" if amount is not None else "None"
+            curr_display = currency or "None"
+            balance_info = (
+                f"YES ({balance_display}, {curr_display})"
+                if amount is not None
+                else "NO (None, None)"
+            )
+        print(f"[FLOW AUDIT] Fast Path Auth: {fast_path}")
+        print(f"[FLOW AUDIT] JWT Profile Extraction: {jwt_info}")
+        print(f"[FLOW AUDIT] Fallback Address API: {address_info}")
+        print(f"[FLOW AUDIT] Balance API: {balance_info}")
         return 0
     finally:
         if harvester is not None:
             await harvester.close()
-        await transport.close()
+        if adapter is not None and hasattr(adapter, "close") and callable(adapter.close):
+            await adapter.close()
+        else:
+            await transport.close()
+        print("[FLOW AUDIT] Transport Closed: YES")
 
 
 def main() -> int:

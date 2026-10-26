@@ -56,6 +56,30 @@ def _require_account(repository: SqliteAccountRepository, account_id: int) -> Ac
 class TestAccountServiceIntegration:
     """Verify end-to-end account lifecycle against real SQLite persistence."""
 
+    def test_import_credentials_bulk_encrypts_and_skips_duplicates(
+        self,
+        service: AccountService,
+        repository: SqliteAccountRepository,
+        mock_secret_store: DevFallbackSecretStore,
+    ) -> None:
+        inserted, duplicates, errors = service.import_credentials_bulk(
+            [
+                "first@example.com: password-one ",
+                "second@example.com,password-two",
+                "third@example.com\tpassword-three",
+                "invalid-line",
+                "first@example.com:another-password",
+            ]
+        )
+
+        assert (inserted, duplicates) == (3, 1)
+        assert len(errors) == 1
+        assert "Row 4" in errors[0]
+        first = repository.get_by_identifier("first@example.com")
+        assert first is not None
+        assert first.encrypted_password_blob is not None
+        assert mock_secret_store.decrypt(first.encrypted_password_blob) == b"password-one"
+
     def test_account_lifecycle_end_to_end(
         self,
         in_memory_db: sqlite3.Connection,
@@ -252,17 +276,17 @@ class TestAccountServiceIntegration:
         repository.update(beta_record)
         repository.update(gamma_record)
 
-        assert [account.id for account in service.search_accounts(AccountFilterDTO())] == [
+        assert [account.id for account in repository.search_and_filter(AccountFilterDTO())] == [
             alpha.id,
             beta.id,
             gamma.id,
             delta.id,
         ]
 
-        by_identifier = service.search_accounts(AccountFilterDTO(search_query="ALPHA.GAMER"))
+        by_identifier = repository.search_and_filter(AccountFilterDTO(search_query="ALPHA.GAMER"))
         assert [account.id for account in by_identifier] == [alpha.id]
 
-        by_display_name = service.search_accounts(AccountFilterDTO(search_query="Gamer"))
+        by_display_name = repository.search_and_filter(AccountFilterDTO(search_query="Gamer"))
         assert [account.id for account in by_display_name] == [
             alpha.id,
             beta.id,
@@ -270,27 +294,31 @@ class TestAccountServiceIntegration:
             delta.id,
         ]
 
-        by_note = service.search_accounts(AccountFilterDTO(search_query="profile"))
+        by_note = repository.search_and_filter(AccountFilterDTO(search_query="profile"))
         assert [account.id for account in by_note] == [gamma.id, delta.id]
 
-        escaped_percent = service.search_accounts(AccountFilterDTO(search_query="100%"))
+        escaped_percent = repository.search_and_filter(AccountFilterDTO(search_query="100%"))
         assert [account.id for account in escaped_percent] == [alpha.id]
 
-        escaped_underscore = service.search_accounts(AccountFilterDTO(search_query="under_score"))
+        escaped_underscore = repository.search_and_filter(
+            AccountFilterDTO(search_query="under_score")
+        )
         assert [account.id for account in escaped_underscore] == [gamma.id]
 
-        by_sync_status = service.search_accounts(AccountFilterDTO(sync_status=SyncStatus.FAILED))
+        by_sync_status = repository.search_and_filter(
+            AccountFilterDTO(sync_status=SyncStatus.FAILED)
+        )
         assert [account.id for account in by_sync_status] == [beta.id, gamma.id]
 
-        by_auth_state = service.search_accounts(
+        by_auth_state = repository.search_and_filter(
             AccountFilterDTO(auth_state=AuthState.AUTHENTICATED)
         )
         assert [account.id for account in by_auth_state] == [alpha.id, gamma.id]
 
-        by_tag = service.search_accounts(AccountFilterDTO(tag="US"))
+        by_tag = repository.search_and_filter(AccountFilterDTO(tag="US"))
         assert [account.id for account in by_tag] == [alpha.id, delta.id]
 
-        combined = service.search_accounts(
+        combined = repository.search_and_filter(
             AccountFilterDTO(
                 search_query="gamer",
                 sync_status=SyncStatus.FAILED,
@@ -301,14 +329,14 @@ class TestAccountServiceIntegration:
         assert [account.id for account in combined] == [beta.id]
 
         assert (
-            service.search_accounts(AccountFilterDTO(search_query="   ", tag="   "))
-            == service.list_accounts()
+            repository.search_and_filter(AccountFilterDTO(search_query="   ", tag="   "))
+            == repository.list_all()
         )
 
-        assert service.search_accounts(AccountFilterDTO(search_query="no-such-account")) == []
+        assert repository.search_and_filter(AccountFilterDTO(search_query="no-such-account")) == []
 
         injection_attempt = "' OR 1=1 --"
-        assert service.search_accounts(AccountFilterDTO(search_query=injection_attempt)) == []
+        assert repository.search_and_filter(AccountFilterDTO(search_query=injection_attempt)) == []
 
     def test_balance_invariants_preserved(
         self,
@@ -361,9 +389,9 @@ class TestAccountServiceIntegration:
         service.clear_auth_credentials(account_id)
         assert_balance_is_null()
 
-        search_results = service.search_accounts(AccountFilterDTO(search_query="balance.none"))
-        assert len(search_results) == 1
-        assert search_results[0].balance_amount is None
+        search_page = service.search_accounts_page(AccountFilterDTO(search_query="balance.none"))
+        assert search_page.total == 1
+        assert search_page.items[0].balance_amount is None
         assert_balance_is_null()
 
         funded = service.create_account(AccountCreateDTO(identifier="balance.funded@outlook.com"))

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 2
+TARGET_SCHEMA_VERSION = 3
 
 
 def get_schema_version(conn: sqlite3.Connection) -> int:
@@ -72,7 +72,7 @@ def initialize_database(conn: sqlite3.Connection) -> None:
         try:
             cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
             cursor.executescript(ddl_script)
-            cursor.execute("PRAGMA user_version = 2;")
+            cursor.execute("PRAGMA user_version = 3;")
             conn.commit()
         except sqlite3.Error as exc:
             with contextlib.suppress(sqlite3.Error):
@@ -98,6 +98,35 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to upgrade database schema from version 1 to version 2",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 2:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            if "country" not in get_account_columns(conn):
+                cursor.execute(
+                    "ALTER TABLE accounts ADD COLUMN country TEXT NULL "
+                    "CHECK (country IS NULL OR length(country) <= 10);"
+                )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_accounts_country ON accounts(country) "
+                "WHERE country IS NOT NULL;"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_accounts_balance_amount "
+                "ON accounts(balance_amount);"
+            )
+            cursor.execute("PRAGMA user_version = 3;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 2 to version 3",
                 safe_details=str(exc),
             ) from exc
         finally:

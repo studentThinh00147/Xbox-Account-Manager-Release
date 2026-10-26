@@ -1,6 +1,7 @@
 """Integration tests for the Microsoft balance adapter and its 3-tier lifecycle."""
 
 import asyncio
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +10,7 @@ import pytest
 
 from xbox_manager.core.entities import Account
 from xbox_manager.core.exceptions import (
+    AccessDeniedError,
     AccountRestrictedError,
     AuthenticationError,
     BalanceApiUnavailableError,
@@ -23,6 +25,7 @@ from xbox_manager.infrastructure.microsoft.balance_adapter import (
     BALANCE_URL,
     MicrosoftBalanceAdapter,
 )
+from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
 from xbox_manager.infrastructure.microsoft.session import MicrosoftSessionData
 from xbox_manager.infrastructure.microsoft.transport import HttpResponseDTO, MockHttpTransport
@@ -143,14 +146,16 @@ def _adapter(
     responses: list[HttpResponseDTO],
     jitter: JitterPolicy | None = None,
     harvester: SessionHarvesterProtocol | None = None,
+    cooldown_tracker: HostCooldownTracker | None = None,
 ) -> tuple[MicrosoftBalanceAdapter, MockHttpTransport]:
-    transport = MockHttpTransport(responses)
+    transport = MockHttpTransport([*responses, _json([])])
     return (
         MicrosoftBalanceAdapter(
             store,
             transport,
             jitter or RecordingJitter(),
             harvester=harvester,
+            cooldown_tracker=cooldown_tracker,
         ),
         transport,
     )
@@ -181,7 +186,7 @@ class TestFastPathLifecycle:
         result = asyncio.run(adapter.fetch_balance(account))
 
         assert result == (12.75, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
-        assert len(transport.requests) == 1
+        assert len(transport.requests) == 2
         assert transport.requests[0]["url"] == BALANCE_URL
         assert transport.requests[0]["headers"]["Authorization"] == "MSADELEGATE1.0=PIFD.cached"
         assert account.auth_state is AuthState.AUTHENTICATED
@@ -261,7 +266,7 @@ class TestFastPathLifecycle:
         result = asyncio.run(adapter.fetch_balance(account))
 
         assert result == (3.5, "EUR", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
-        assert len(transport.requests) == 3
+        assert len(transport.requests) == 4
         stored = _read_stored_session(mock_secret_store, account)
         assert stored.pifd_token == "PIFD.renewed"
 
@@ -291,7 +296,7 @@ class TestFastPathLifecycle:
         result = asyncio.run(adapter.fetch_balance(account))
 
         assert result == (4.25, "CAD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
-        assert len(transport.requests) == 6
+        assert len(transport.requests) == 7
         assert _read_stored_session(mock_secret_store, account).pifd_token == "PIFD.after-relogin"
 
 
@@ -314,7 +319,7 @@ class TestSilentDelegationLifecycle:
         result = asyncio.run(adapter.fetch_balance(account))
 
         assert result == (7.25, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
-        assert len(transport.requests) == 2
+        assert len(transport.requests) == 3
         assert transport.requests[0]["cookies"] == {"MSPAuth": "auth"}
         stored = _read_stored_session(mock_secret_store, account)
         assert stored.pifd_token == "PIFD.silent"
@@ -345,7 +350,7 @@ class TestSilentDelegationLifecycle:
         result = asyncio.run(adapter.fetch_balance(account))
 
         assert result == (1.0, "GBP", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
-        assert len(transport.requests) == 5
+        assert len(transport.requests) == 6
         stored = _read_stored_session(mock_secret_store, account)
         assert stored.pifd_token == "PIFD.relogin"
         assert stored.cookies == {
@@ -388,8 +393,9 @@ class TestFullLoginLifecycle:
             JitterStage.FORM_FILL,
             JitterStage.NAVIGATION,
             JitterStage.API_DISPATCH,
+            JitterStage.FALLBACK,
         ]
-        assert len(transport.requests) == 4
+        assert len(transport.requests) == 5
         assert transport.requests[1]["method"] == "POST"
         assert transport.requests[2]["url"].startswith(
             "https://login.live.com/oauth20_authorize.srf?client_id=000000000004773A"
@@ -449,6 +455,138 @@ class TestFullLoginLifecycle:
 
 @pytest.mark.integration
 class TestBalancePayloadParsing:
+    def test_funded_account_reads_country_and_display_name(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        account = Account(
+            identifier="funded@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [
+                _json([_instrument("10.00", "USD")]),
+                _json([{"country": "us", "recipientName": "Player One"}]),
+            ],
+        )
+
+        amount, currency, _source = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 10.0
+        assert currency == "USD"
+        assert account.country == "US"
+        assert account.display_name == "Player One"
+        assert transport.requests[-1]["url"] == ADDRESS_URL
+
+    def test_pre_check_skips_country_lookup_when_account_has_country(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        account = Account(
+            identifier="already_cached@outlook.com",
+            country="US",
+            display_name="Cached Gamer",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, transport = _adapter(mock_secret_store, [_json([_instrument("12.50", "USD")])])
+
+        amount, currency, _ = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 12.50
+        assert currency == "USD"
+        assert len(transport.requests) == 1
+        assert transport.requests[0]["url"] == BALANCE_URL
+        assert account.country == "US"
+        assert account.display_name == "Cached Gamer"
+
+    def test_jwt_country_skips_billing_address_lookup(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        jwt_token = (
+            "eyJhbGciOiJSUzI1NiJ9."
+            + base64.urlsafe_b64encode(json.dumps({"ctry": "JP", "name": "Tokyo Gamer"}).encode())
+            .decode()
+            .rstrip("=")
+            + ".signature"
+        )
+        account = Account(
+            identifier="jwtcountry@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(
+                mock_secret_store, cookies={"AMCSecAuthJWT": jwt_token, "MSPAuth": "auth"}
+            ),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [_json([_instrument("2500", "JPY")])],
+        )
+
+        amount, currency, _ = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 2500.0
+        assert currency == "JPY"
+        assert account.country == "JP"
+        assert account.display_name == "Tokyo Gamer"
+        assert len(transport.requests) == 1
+        assert transport.requests[0]["url"] == BALANCE_URL
+
+    def test_address_api_called_at_most_once_when_country_none(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        account = Account(
+            identifier="nocountry@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [
+                _json([_instrument("15.00", "USD")]),
+                _json([]),
+                _json([_instrument("15.00", "USD")]),
+            ],
+        )
+
+        amount, _currency, _ = asyncio.run(adapter.fetch_balance(account))
+        assert amount == 15.0
+        assert account.country is None
+        assert len(transport.requests) == 2
+        assert transport.requests[0]["url"] == BALANCE_URL
+        assert transport.requests[1]["url"] == ADDRESS_URL
+
+        amount2, _currency2, _ = asyncio.run(adapter.fetch_balance(account))
+        assert amount2 == 15.0
+        assert account.country is None
+        assert len(transport.requests) == 3
+        assert transport.requests[2]["url"] == BALANCE_URL
+
+    def test_adapter_close_delegates_to_transport(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        adapter, transport = _adapter(mock_secret_store, [])
+        assert transport.closed is False
+        asyncio.run(adapter.close())
+        assert transport.closed is True
+
+    def test_address_error_does_not_fail_balance_fetch(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        account = Account(
+            identifier="resilient@outlook.com",
+            country="TR",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, _transport = _adapter(
+            mock_secret_store,
+            [
+                _json([_instrument("8.00", "TRY")]),
+                HttpResponseDTO(status_code=500, text="Server error"),
+            ],
+        )
+
+        amount, currency, _ = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 8.00
+        assert currency == "TRY"
+        assert account.country == "TR"
+
     """Verify stored value extraction and error mapping for step 4."""
 
     @pytest.mark.parametrize(
@@ -527,7 +665,7 @@ class TestBalancePayloadParsing:
             with pytest.raises(BalanceApiUnavailableError):
                 asyncio.run(adapter.fetch_balance(account))
         elif response.status_code == 403:
-            with pytest.raises(AuthenticationError, match="từ chối"):
+            with pytest.raises(AccessDeniedError, match="từ chối"):
                 asyncio.run(adapter.fetch_balance(account))
         else:
             with pytest.raises(InvalidBalancePayloadError, match="phân tích dữ liệu"):
@@ -622,7 +760,7 @@ class TestHarvesterIntegrationLifecycle:
 
         assert result == (18.4, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
         assert harvester.calls == [("harvest@outlook.com", PASSWORD)]
-        assert len(transport.requests) == 2
+        assert len(transport.requests) == 3
         assert transport.requests[0]["url"].startswith(
             "https://login.live.com/oauth20_authorize.srf?client_id=000000000004773A"
         )
@@ -687,7 +825,7 @@ class TestHarvesterIntegrationLifecycle:
 
         assert result == (6.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API)
         assert harvester.calls == []
-        assert len(transport.requests) == 1
+        assert len(transport.requests) == 2
 
     def test_harvester_failure_propagates_and_skips_token_exchange(
         self, mock_secret_store: DevFallbackSecretStore
@@ -715,3 +853,257 @@ class TestHarvesterIntegrationLifecycle:
         assert harvester.calls == [("restricted@outlook.com", PASSWORD)]
         assert transport.requests == []
         assert account.encrypted_secret_blob is None
+
+
+@pytest.mark.integration
+class TestHostCooldownAndChallengeHandling:
+    """Verify 403/429 outcomes stop retries and propagate host cooldowns."""
+
+    def test_forbidden_balance_stops_flow_and_activates_cooldown(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        tracker = HostCooldownTracker()
+        account = Account(
+            identifier="denied@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+            encrypted_password_blob=_password(mock_secret_store),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [HttpResponseDTO(status_code=403)],
+            cooldown_tracker=tracker,
+        )
+
+        with pytest.raises(AccessDeniedError, match="từ chối"):
+            asyncio.run(adapter.fetch_balance(account))
+
+        assert len(transport.requests) == 1
+        assert tracker.is_blocked(BALANCE_URL) is True
+        assert tracker.status_code(BALANCE_URL) == 403
+
+    def test_rate_limited_balance_cooldown_blocks_follow_up(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        tracker = HostCooldownTracker()
+        account = Account(
+            identifier="throttled@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [HttpResponseDTO(status_code=429, headers={"Retry-After": "30"})],
+            cooldown_tracker=tracker,
+        )
+
+        with pytest.raises(RateLimitedError):
+            asyncio.run(adapter.fetch_balance(account))
+        with pytest.raises(RateLimitedError) as error:
+            asyncio.run(adapter.fetch_balance(account))
+
+        assert len(transport.requests) == 1
+        assert error.value.retry_after_seconds is not None
+        assert error.value.retry_after_seconds > 0
+
+    @pytest.mark.parametrize("status_code", [403, 429])
+    def test_profile_enrichment_failure_keeps_balance_and_activates_cooldown(
+        self, mock_secret_store: DevFallbackSecretStore, status_code: int
+    ) -> None:
+        tracker = HostCooldownTracker()
+        account = Account(
+            identifier="profile-denied@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [
+                _json([_instrument("8.00", "USD")]),
+                HttpResponseDTO(status_code=status_code),
+            ],
+            cooldown_tracker=tracker,
+        )
+
+        amount, currency, _source = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 8.0
+        assert currency == "USD"
+        assert len(transport.requests) == 2
+        assert tracker.is_blocked(ADDRESS_URL) is True
+        assert tracker.status_code(ADDRESS_URL) == status_code
+
+    def test_forbidden_token_acquisition_does_not_trigger_full_login(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        tracker = HostCooldownTracker()
+        account = Account(
+            identifier="token-denied@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(
+                mock_secret_store, expires_in=-60, cookies={"MSPAuth": "auth"}
+            ),
+            encrypted_password_blob=_password(mock_secret_store),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [HttpResponseDTO(status_code=403)],
+            cooldown_tracker=tracker,
+        )
+
+        with pytest.raises(AccessDeniedError):
+            asyncio.run(adapter.fetch_balance(account))
+
+        assert len(transport.requests) == 1
+        assert tracker.is_blocked("https://login.live.com") is True
+
+    def test_forbidden_profile_exchange_activates_cooldown(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        tracker = HostCooldownTracker()
+        account = Account(identifier="amc-denied@outlook.com")
+        session = MicrosoftSessionData(cookies={"MSPAuth": "auth"})
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [HttpResponseDTO(status_code=403, url="https://account.microsoft.com/")],
+            cooldown_tracker=tracker,
+        )
+
+        with pytest.raises(AccessDeniedError):
+            asyncio.run(adapter.enrich_profile(account, session))
+
+        assert len(transport.requests) == 1
+        assert tracker.is_blocked("https://account.microsoft.com/") is True
+
+
+def _make_test_jwt(payload: dict[str, Any]) -> str:
+    header_bytes = b'{"alg":"RS256","typ":"JWT"}'
+    payload_bytes = json.dumps(payload).encode("utf-8")
+    h = base64.urlsafe_b64encode(header_bytes).rstrip(b"=").decode("ascii")
+    p = base64.urlsafe_b64encode(payload_bytes).rstrip(b"=").decode("ascii")
+    return f"{h}.{p}.fake_sig"
+
+
+@pytest.mark.integration
+class TestJwtProfileExtractionLifecycle:
+    """Verify offline extraction of profile attributes from AMCSecAuthJWT cookie."""
+
+    def test_stored_session_with_jwt_populates_display_name_and_country_without_address_api(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        jwt_token = _make_test_jwt(
+            {
+                "name": "Laraine Ladd",
+                "preferred_username": "laraineladd75650@outlook.com",
+                "ctry": "US",
+            }
+        )
+        account = Account(
+            identifier="laraineladd75650@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(
+                mock_secret_store,
+                cookies={"AMCSecAuthJWT": jwt_token, "MSPAuth": "auth"},
+            ),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [_json([_instrument("15.00", "USD")])],
+        )
+
+        amount, currency, source = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 15.0
+        assert currency == "USD"
+        assert source == BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
+        assert account.display_name == "Laraine Ladd"
+        assert account.country == "US"
+        assert len(transport.requests) == 1
+        assert transport.requests[0]["url"] == BALANCE_URL
+        stored = _read_stored_session(mock_secret_store, account)
+        assert stored.country_code == "US"
+
+    def test_pre_existing_account_profile_not_overwritten_by_jwt(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        jwt_token = _make_test_jwt(
+            {
+                "name": "JWT Name",
+                "ctry": "US",
+            }
+        )
+        account = Account(
+            identifier="existing@outlook.com",
+            display_name="Custom Gamer",
+            country="GB",
+            encrypted_secret_blob=_stored_session_blob(
+                mock_secret_store,
+                cookies={"AMCSecAuthJWT": jwt_token, "MSPAuth": "auth"},
+                country_code="GB",
+            ),
+        )
+        adapter, _transport = _adapter(
+            mock_secret_store,
+            [_json([_instrument("5.00", "GBP")])],
+        )
+
+        asyncio.run(adapter.fetch_balance(account))
+
+        assert account.display_name == "Custom Gamer"
+        assert account.country == "GB"
+
+    def test_harvested_session_with_jwt_populates_profile_immediately(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        jwt_token = _make_test_jwt(
+            {
+                "name": "Harvested Gamer",
+                "preferred_username": "fresh@outlook.com",
+                "ctry": "CA",
+            }
+        )
+        harvested_with_jwt = dict(HARVESTED_COOKIES)
+        harvested_with_jwt["AMCSecAuthJWT"] = jwt_token
+
+        account = Account(
+            identifier="fresh@outlook.com",
+            encrypted_password_blob=_password(mock_secret_store),
+        )
+        harvester = MockHarvester(cookies=harvested_with_jwt)
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [_delegate("PIFD.harvested"), _json([_instrument("25.00", "CAD")])],
+            harvester=harvester,
+        )
+
+        amount, currency, _ = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 25.0
+        assert currency == "CAD"
+        assert account.display_name == "Harvested Gamer"
+        assert account.country == "CA"
+        stored = _read_stored_session(mock_secret_store, account)
+        assert stored.country_code == "CA"
+        assert len(transport.requests) == 2
+        assert transport.requests[1]["url"] == BALANCE_URL
+
+    def test_malformed_jwt_in_session_does_not_break_balance_lookup(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        account = Account(
+            identifier="badjwt@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(
+                mock_secret_store,
+                cookies={"AMCSecAuthJWT": "corrupted.jwt.value", "MSPAuth": "auth"},
+            ),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [
+                _json([_instrument("8.50", "USD")]),
+                _json([{"country": "VN"}]),
+            ],
+        )
+
+        amount, currency, _ = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 8.5
+        assert currency == "USD"
+        assert account.country == "VN"
+        assert len(transport.requests) == 2
+        assert transport.requests[1]["url"] == ADDRESS_URL

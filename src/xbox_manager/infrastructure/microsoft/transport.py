@@ -74,6 +74,8 @@ class HttpTransportProtocol(Protocol):
         timeout: float = 30.0,
     ) -> HttpResponseDTO: ...
 
+    async def close(self) -> None: ...
+
 
 DEFAULT_CHROME_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -135,6 +137,7 @@ class MockHttpTransport:
     def __init__(self, responses: list[HttpResponseDTO] | None = None) -> None:
         self.responses = deque(responses or [])
         self.requests: list[dict[str, Any]] = []
+        self.closed: bool = False
 
     async def request(
         self,
@@ -164,3 +167,6 @@ class MockHttpTransport:
             {key.lower(): value for key, value in response.headers.items()}
         )
         return response
+
+    async def close(self) -> None:
+        self.closed = True

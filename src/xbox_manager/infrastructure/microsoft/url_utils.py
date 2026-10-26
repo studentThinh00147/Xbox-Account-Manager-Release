@@ -2,7 +2,49 @@
 
 from enum import StrEnum
 from typing import ClassVar
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
+
+from xbox_manager.core.exceptions import UntrustedRedirectError
+
+ALLOWED_MICROSOFT_REDIRECT_HOSTS: frozenset[str] = frozenset(
+    {
+        "account.microsoft.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+    }
+)
+
+
+def validate_microsoft_redirect_url(url: str) -> str:
+    """Return the URL only when it is an allowlisted HTTPS Microsoft destination."""
+    candidate = url.strip()
+    if not candidate or candidate.startswith("//"):
+        raise UntrustedRedirectError("Đích chuyển hướng Microsoft không hợp lệ.")
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() != "https":
+        raise UntrustedRedirectError("Đích chuyển hướng Microsoft không dùng HTTPS.")
+    if parsed.username is not None or parsed.password is not None:
+        raise UntrustedRedirectError("Đích chuyển hướng Microsoft chứa thông tin đăng nhập.")
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise UntrustedRedirectError("Đích chuyển hướng Microsoft có cổng không hợp lệ.") from error
+    if port not in (None, 443):
+        raise UntrustedRedirectError("Đích chuyển hướng Microsoft dùng cổng không được phép.")
+    hostname = parsed.hostname
+    if hostname is None or hostname.lower() not in ALLOWED_MICROSOFT_REDIRECT_HOSTS:
+        raise UntrustedRedirectError(
+            "Đích chuyển hướng Microsoft không nằm trong danh sách cho phép."
+        )
+    return candidate
+
+
+def resolve_microsoft_redirect(base_url: str, location: str) -> str:
+    """Resolve a redirect location against its base and validate the destination."""
+    candidate = location.strip()
+    if not candidate or candidate.startswith("//"):
+        raise UntrustedRedirectError("Đích chuyển hướng Microsoft không hợp lệ.")
+    return validate_microsoft_redirect_url(urljoin(base_url, candidate))
 
 
 class MicrosoftUrlCategory(StrEnum):

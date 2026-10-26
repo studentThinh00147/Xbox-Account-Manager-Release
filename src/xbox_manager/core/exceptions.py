@@ -100,6 +100,23 @@ class RateLimitedError(BalanceApiError):
         self.retry_after_seconds = retry_after_seconds
 
 
+class AccessDeniedError(BalanceApiError):
+    """Request was denied by a WAF, policy, or access-control layer (HTTP 403)."""
+
+    def __init__(
+        self,
+        message: str,
+        retry_after_seconds: int | None = None,
+        safe_details: str | None = None,
+    ) -> None:
+        super().__init__(message, safe_details=safe_details)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class UntrustedRedirectError(SecurityError):
+    """Redirect destination is not an allowlisted secure Microsoft origin."""
+
+
 class AccountRestrictedError(BalanceApiError):
     """Account has been suspended, locked, or restricted."""
 

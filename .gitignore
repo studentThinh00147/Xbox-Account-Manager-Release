@@ -35,6 +35,8 @@ htmlcov/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.bin
+personal-info.txt
 
 # Logs
 *.log

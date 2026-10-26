@@ -18,7 +18,7 @@ class TestSessionSerialization:
 
     def test_serializes_empty_session(self) -> None:
         assert MicrosoftSessionData().serialize() == (
-            b'{"cookies":{},"country_code":null,"pifd_expires_at":null,"pifd_token":null}'
+            b'{"cookies":{},"country_checked":false,"country_code":null,"pifd_expires_at":null,"pifd_token":null}'
         )
 
     def test_serializes_populated_session_with_sorted_keys(self) -> None:
@@ -27,13 +27,15 @@ class TestSessionSerialization:
             pifd_token="PIFD.token",
             pifd_expires_at="2026-10-23T00:00:00+00:00",
             country_code="VN",
+            country_checked=True,
         )
 
         payload = session.serialize()
 
         assert payload == (
             b'{"cookies":{".ASPXAUTH":"aspx","MSPAuth":"auth"},'
-            b'"country_code":"VN","pifd_expires_at":"2026-10-23T00:00:00+00:00",'
+            b'"country_checked":true,"country_code":"VN",'
+            b'"pifd_expires_at":"2026-10-23T00:00:00+00:00",'
             b'"pifd_token":"PIFD.token"}'
         )
         assert json.loads(payload)["cookies"][".ASPXAUTH"] == "aspx"
@@ -44,6 +46,7 @@ class TestSessionSerialization:
             pifd_token="PIFD.roundtrip",
             pifd_expires_at="2026-10-23T00:00:00+00:00",
             country_code="US",
+            country_checked=True,
         )
 
         restored = MicrosoftSessionData.deserialize(original.serialize())
@@ -92,6 +95,10 @@ class TestSessionDeserialization:
     def test_raises_when_metadata_is_not_a_string(self, field: str) -> None:
         with pytest.raises(ValueError, match="metadata"):
             MicrosoftSessionData.deserialize(json.dumps({field: 123}).encode())
+
+    def test_raises_when_country_checked_is_not_a_bool(self) -> None:
+        with pytest.raises(ValueError, match="metadata"):
+            MicrosoftSessionData.deserialize(json.dumps({"country_checked": 123}).encode())
 
 
 @pytest.mark.unit

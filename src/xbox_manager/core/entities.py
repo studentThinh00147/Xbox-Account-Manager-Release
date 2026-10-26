@@ -14,6 +14,8 @@ from xbox_manager.core.value_objects import (
     BatchStatus,
     SyncStatus,
     TriggerType,
+    ViewState,
+    evaluate_view_state,
 )
 
 UNSET: Any = object()
@@ -42,6 +44,16 @@ class AccountListItemDTO:
     updated_at: datetime
     has_password: bool
     has_token: bool
+    country: str | None = None
+
+    @property
+    def view_state(self) -> ViewState:
+        return evaluate_view_state(
+            self.last_sync_status,
+            self.auth_state,
+            self.balance_amount,
+            self.balance_updated_at,
+        )
 
 
 @dataclass(slots=True)
@@ -51,6 +63,7 @@ class Account:
     identifier: str
     id: int | None = None
     display_name: str | None = None
+    country: str | None = None
     note: str | None = None
     tags: str | None = None
     auth_state: AuthState = AuthState.NOT_AUTHENTICATED
@@ -69,6 +82,11 @@ class Account:
         object.__setattr__(self, "identifier", self.identifier.strip().lower())
         if self.balance_currency is not None:
             object.__setattr__(self, "balance_currency", self.balance_currency.strip().upper())
+        if self.country is not None:
+            country = self.country.strip().upper()
+            object.__setattr__(
+                self, "country", country if len(country) == 2 and country.isalpha() else None
+            )
 
 
 @dataclass(slots=True)
@@ -111,6 +129,8 @@ class AccountBalanceUpdateDTO:
     balance_updated_at: datetime | None
     balance_source: BalanceSource | None
     last_sync_status: SyncStatus
+    country: str | None = None
+    display_name: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -156,3 +176,5 @@ class AccountFilterDTO:
     has_balance: bool | None = None
     balance_updated_before: datetime | None = None
     balance_updated_after: datetime | None = None
+    country: str | None = None
+    display_name: str | None = None

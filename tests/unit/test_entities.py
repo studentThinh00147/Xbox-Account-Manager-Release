@@ -25,6 +25,7 @@ from xbox_manager.core.value_objects import (
     BatchStatus,
     SyncStatus,
     TriggerType,
+    ViewState,
 )
 
 
@@ -386,6 +387,26 @@ class TestAccountListItemDTO:
         with pytest.raises((AttributeError, TypeError)):
             item.__setattr__("display_name", "Changed")
 
+    def test_projection_computes_view_state(self) -> None:
+        fresh_item = AccountListItemDTO(
+            id=1,
+            identifier="fresh@outlook.com",
+            display_name="Fresh Player",
+            tags=None,
+            auth_state=AuthState.AUTHENTICATED,
+            balance_amount=100.0,
+            balance_currency="USD",
+            balance_updated_at=datetime.now(UTC),
+            last_sync_status=SyncStatus.SUCCESS,
+            created_at=datetime.now(UTC),
+            updated_at=datetime.now(UTC),
+            has_password=True,
+            has_token=True,
+        )
+        assert fresh_item.view_state == ViewState.FRESH
+        stale_item = _sample_list_item()
+        assert stale_item.view_state == ViewState.STALE
+
 
 @pytest.mark.unit
 class TestAccountSortField:
@@ -395,6 +416,7 @@ class TestAccountSortField:
         assert AccountSortField.ID.value == "id"
         assert AccountSortField.IDENTIFIER.value == "identifier"
         assert AccountSortField.DISPLAY_NAME.value == "display_name"
+        assert AccountSortField.COUNTRY.value == "country"
         assert AccountSortField.BALANCE_AMOUNT.value == "balance_amount"
         assert AccountSortField.BALANCE_UPDATED_AT.value == "balance_updated_at"
         assert AccountSortField.LAST_SYNC_STATUS.value == "last_sync_status"
@@ -404,7 +426,7 @@ class TestAccountSortField:
     def test_sort_field_is_string_enum(self) -> None:
         assert isinstance(AccountSortField.ID, str)
         assert str(AccountSortField.ID) == "id"
-        assert len(set(AccountSortField)) == 8
+        assert len(set(AccountSortField)) == 9
 
 
 @pytest.mark.unit
@@ -421,6 +443,12 @@ class TestAccountFilterDTO:
         assert dto.has_balance is None
         assert dto.balance_updated_before is None
         assert dto.balance_updated_after is None
+        assert dto.country is None
+        assert dto.display_name is None
+
+    def test_filter_accepts_display_name(self) -> None:
+        dto = AccountFilterDTO(display_name="Master Chief")
+        assert dto.display_name == "Master Chief"
 
     def test_filter_accepts_balance_and_time_constraints(self) -> None:
         before = datetime(2026, 10, 20, tzinfo=UTC)

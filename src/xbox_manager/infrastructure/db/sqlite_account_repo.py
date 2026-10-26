@@ -56,6 +56,7 @@ def _row_to_account(row: sqlite3.Row) -> Account:
         id=row["id"],
         identifier=row["identifier"],
         display_name=row["display_name"],
+        country=row["country"],
         note=row["note"],
         tags=row["tags"],
         auth_state=AuthState(row["auth_state"]),
@@ -89,6 +90,12 @@ def _filter_conditions(
     if filter_dto.auth_state is not None:
         conditions.append("auth_state = ?")
         params.append(filter_dto.auth_state.value)
+    if filter_dto.country and filter_dto.country.strip():
+        conditions.append("country = ? COLLATE NOCASE")
+        params.append(filter_dto.country.strip())
+    if filter_dto.display_name and filter_dto.display_name.strip():
+        conditions.append("display_name LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(filter_dto.display_name.strip())}%")
     if filter_dto.tag and filter_dto.tag.strip():
         tag = filter_dto.tag.strip()
         conditions.append("(tags LIKE ? ESCAPE '\\' OR tags = ?)")
@@ -156,6 +163,17 @@ class SqliteAccountRepository:
         finally:
             cursor.close()
 
+    def list_distinct_countries(self) -> list[tuple[str, int]]:
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT country, COUNT(*) as count FROM accounts "
+                "WHERE country IS NOT NULL GROUP BY country ORDER BY count DESC, country ASC;"
+            )
+            return [(str(row["country"]), int(row["count"])) for row in cursor.fetchall()]
+        finally:
+            cursor.close()
+
     def count_and_filter(self, filter_dto: AccountFilterDTO) -> int:
         conditions, params = _filter_conditions(filter_dto)
         query = "SELECT COUNT(*) FROM accounts"
@@ -180,6 +198,7 @@ class SqliteAccountRepository:
             AccountSortField.ID: "id",
             AccountSortField.IDENTIFIER: "identifier",
             AccountSortField.DISPLAY_NAME: "display_name",
+            AccountSortField.COUNTRY: "country",
             AccountSortField.BALANCE_AMOUNT: "balance_amount",
             AccountSortField.BALANCE_UPDATED_AT: "balance_updated_at",
             AccountSortField.LAST_SYNC_STATUS: "last_sync_status",
@@ -188,7 +207,7 @@ class SqliteAccountRepository:
         }
         conditions, params = _filter_conditions(filter_dto)
         query = (
-            "SELECT id, identifier, display_name, tags, auth_state, balance_amount, "
+            "SELECT id, identifier, display_name, country, tags, auth_state, balance_amount, "
             "balance_currency, balance_updated_at, last_sync_status, created_at, updated_at, "
             "encrypted_password_blob IS NOT NULL AS has_password, "
             "encrypted_secret_blob IS NOT NULL AS has_token FROM accounts"
@@ -196,7 +215,12 @@ class SqliteAccountRepository:
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         direction = "DESC" if sort_desc else "ASC"
-        query += f" ORDER BY {columns[sort_field]} {direction} LIMIT ? OFFSET ?;"
+        order_by = (
+            f"balance_amount IS NULL ASC, balance_amount {direction}"
+            if sort_field == AccountSortField.BALANCE_AMOUNT
+            else f"{columns[sort_field]} {direction}"
+        )
+        query += f" ORDER BY {order_by} LIMIT ? OFFSET ?;"
         params.extend((max(limit, 0), max(offset, 0)))
         cursor = self._conn.cursor()
         try:
@@ -218,6 +242,7 @@ class SqliteAccountRepository:
                     updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
                     has_password=bool(row["has_password"]),
                     has_token=bool(row["has_token"]),
+                    country=row["country"],
                 )
                 for row in cursor.fetchall()
             ]
@@ -325,15 +350,16 @@ class SqliteAccountRepository:
     def create(self, account: Account) -> Account:
         query = """
             INSERT INTO accounts (
-                identifier, display_name, note, tags, auth_state,
+                identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
                 balance_updated_at, balance_source, last_sync_status,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         params = (
             account.identifier,
             account.display_name,
+            account.country,
             account.note,
             account.tags,
             account.auth_state.value,
@@ -375,6 +401,7 @@ class SqliteAccountRepository:
         query = """
             UPDATE accounts
             SET display_name = ?,
+                country = ?,
                 note = ?,
                 tags = ?,
                 auth_state = ?,
@@ -389,6 +416,7 @@ class SqliteAccountRepository:
         """
         params = (
             account.display_name,
+            account.country,
             account.note,
             account.tags,
             account.auth_state.value,
@@ -418,15 +446,16 @@ class SqliteAccountRepository:
             return 0
         query = """
             INSERT INTO accounts (
-                identifier, display_name, note, tags, auth_state,
+                identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
                 balance_updated_at, balance_source, last_sync_status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
                 account.identifier,
                 account.display_name,
+                account.country,
                 account.note,
                 account.tags,
                 account.auth_state.value,
@@ -458,15 +487,16 @@ class SqliteAccountRepository:
             return 0, 0
         query = """
             INSERT OR IGNORE INTO accounts (
-                identifier, display_name, note, tags, auth_state,
+                identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
                 balance_updated_at, balance_source, last_sync_status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
                 account.identifier,
                 account.display_name,
+                account.country,
                 account.note,
                 account.tags,
                 account.auth_state.value,
@@ -502,6 +532,15 @@ class SqliteAccountRepository:
             cursor.execute("DELETE FROM accounts WHERE id = ?;", (account_id,))
             return cursor.rowcount > 0
 
+    def delete_by_identifier(self, identifier: str) -> bool:
+        norm_identifier = identifier.strip().lower()
+        with transaction(self._conn) as cursor:
+            cursor.execute(
+                "DELETE FROM accounts WHERE identifier = ? COLLATE NOCASE;",
+                (norm_identifier,),
+            )
+            return cursor.rowcount > 0
+
     def delete_bulk(self, account_ids: list[int]) -> int:
         if not account_ids:
             return 0
@@ -518,6 +557,8 @@ class SqliteAccountRepository:
         updated_at: datetime | None,
         source: BalanceSource | None,
         status: SyncStatus,
+        country: str | None = None,
+        display_name: str | None = None,
     ) -> None:
         query = """
             UPDATE accounts
@@ -525,7 +566,9 @@ class SqliteAccountRepository:
                 balance_currency = ?,
                 balance_updated_at = ?,
                 balance_source = ?,
-                last_sync_status = ?
+                last_sync_status = ?,
+                country = COALESCE(?, country),
+                display_name = COALESCE(?, display_name)
             WHERE id = ?;
         """
         params = (
@@ -534,6 +577,8 @@ class SqliteAccountRepository:
             _format_datetime(updated_at),
             source.value if source else None,
             status.value,
+            country.strip().upper() if country and len(country.strip()) == 2 else country,
+            display_name,
             account_id,
         )
         with transaction(self._conn) as cursor:
@@ -551,7 +596,9 @@ class SqliteAccountRepository:
                 balance_currency = ?,
                 balance_updated_at = ?,
                 balance_source = ?,
-                last_sync_status = ?
+                last_sync_status = ?,
+                country = COALESCE(?, country),
+                display_name = COALESCE(?, display_name)
             WHERE id = ?;
         """
         rows = [
@@ -561,6 +608,10 @@ class SqliteAccountRepository:
                 _format_datetime(u.balance_updated_at),
                 u.balance_source.value if u.balance_source else None,
                 u.last_sync_status.value,
+                u.country.strip().upper()
+                if u.country and len(u.country.strip()) == 2
+                else u.country,
+                u.display_name,
                 u.account_id,
             )
             for u in updates

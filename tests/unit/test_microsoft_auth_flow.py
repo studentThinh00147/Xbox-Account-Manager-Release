@@ -2,23 +2,28 @@
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
 
 from xbox_manager.core.exceptions import (
+    AccessDeniedError,
     AccountRestrictedError,
     AuthenticationError,
     BalanceApiUnavailableError,
     RateLimitedError,
     StepUpRequiredError,
     TokenExpiredError,
+    UntrustedRedirectError,
 )
 from xbox_manager.infrastructure.microsoft.auth_flow import (
     LOGIN_URL,
     MicrosoftAuthFlow,
 )
+from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
 from xbox_manager.infrastructure.microsoft.transport import (
     HttpResponseDTO,
@@ -129,6 +134,49 @@ class TestInitializeLoginSession:
             asyncio.run(flow.initialize_login_session())
 
         assert error.value.retry_after_seconds is None
+
+    def test_parses_http_date_retry_after(self) -> None:
+        retry_at = datetime.now(UTC) + timedelta(seconds=45)
+        retry_header = format_datetime(retry_at, usegmt=True)
+        flow, _transport = _flow(
+            [HttpResponseDTO(status_code=429, headers={"Retry-After": retry_header}, url=LOGIN_URL)]
+        )
+
+        with pytest.raises(RateLimitedError) as error:
+            asyncio.run(flow.initialize_login_session())
+
+        assert error.value.retry_after_seconds is not None
+        assert 40 <= error.value.retry_after_seconds <= 46
+
+    def test_forbidden_status_raises_access_denied_and_activates_cooldown(self) -> None:
+        tracker = HostCooldownTracker(default_cooldown_seconds=120)
+        flow = MicrosoftAuthFlow(
+            MockHttpTransport([HttpResponseDTO(status_code=403, url=LOGIN_URL)]),
+            RecordingJitter(),
+            tracker,
+        )
+
+        with pytest.raises(AccessDeniedError, match="từ chối"):
+            asyncio.run(flow.initialize_login_session())
+
+        assert tracker.is_blocked(LOGIN_URL) is True
+        assert tracker.status_code(LOGIN_URL) == 403
+
+    def test_rate_limit_cooldown_blocks_next_request(self) -> None:
+        transport = MockHttpTransport(
+            [HttpResponseDTO(status_code=429, headers={"Retry-After": "30"}, url=LOGIN_URL)]
+        )
+        tracker = HostCooldownTracker()
+        flow = MicrosoftAuthFlow(transport, RecordingJitter(), tracker)
+
+        with pytest.raises(RateLimitedError):
+            asyncio.run(flow.initialize_login_session())
+        with pytest.raises(RateLimitedError) as error:
+            asyncio.run(flow.initialize_login_session())
+
+        assert len(transport.requests) == 1
+        assert error.value.retry_after_seconds is not None
+        assert error.value.retry_after_seconds > 0
 
     def test_raises_balance_api_unavailable_on_server_error(self) -> None:
         flow, _transport = _flow([HttpResponseDTO(status_code=503, url=LOGIN_URL)])
@@ -391,6 +439,46 @@ class TestAuthenticateCredentials:
         with pytest.raises(BalanceApiUnavailableError):
             asyncio.run(flow.authenticate_credentials("a@b.com", "p", PPFT_TOKEN, URL_POST, {}))
 
+    @pytest.mark.parametrize(
+        "destination",
+        [
+            "https://evil.example/steal",
+            "//evil.example/steal",
+            "http://account.microsoft.com/done",
+            "https://login.live.com@evil.example/steal",
+            "https://login.live.com:8443/done",
+        ],
+    )
+    def test_fmhf_continuation_rejects_untrusted_redirect(self, destination: str) -> None:
+        fmhf_page = (
+            "<form id='fmHF' action='/ppsecure/post.srf'>"
+            "<input name='ipt' value='1'>"
+            "<input name='pprid' value='2'>"
+            "<input name='uaid' value='3'>"
+            "</form>"
+        )
+        flow, transport = _flow(
+            [
+                HttpResponseDTO(status_code=200, text=fmhf_page, url=URL_POST),
+                HttpResponseDTO(
+                    status_code=302,
+                    headers={"Location": destination},
+                    cookies={"WLSSC": "wls"},
+                    url="https://login.live.com/ppsecure/post.srf",
+                ),
+            ]
+        )
+
+        with pytest.raises(UntrustedRedirectError):
+            asyncio.run(
+                flow.authenticate_credentials(
+                    "a@b.com", "p", PPFT_TOKEN, URL_POST, {"MSPRequ": "requ"}
+                )
+            )
+
+        assert len(transport.requests) == 2
+        assert all("evil.example" not in request["url"] for request in transport.requests)
+
     def test_incomplete_fmhf_form_raises_authentication_error(self) -> None:
         fmhf_page = (
             "<form id='fmHF' action='/ppsecure/post.srf'><input name='ipt' value='1'></form>"
@@ -489,11 +577,16 @@ class TestAcquirePifdToken:
         with pytest.raises(TokenExpiredError, match="hết hạn"):
             asyncio.run(flow.acquire_pifd_token({}))
 
-    @pytest.mark.parametrize("status_code", [401, 403])
-    def test_unauthorized_status_raises_token_expired(self, status_code: int) -> None:
-        flow, _transport = _flow([HttpResponseDTO(status_code=status_code)])
+    def test_unauthorized_status_raises_token_expired(self) -> None:
+        flow, _transport = _flow([HttpResponseDTO(status_code=401)])
 
         with pytest.raises(TokenExpiredError, match="hết hạn"):
+            asyncio.run(flow.acquire_pifd_token({}))
+
+    def test_forbidden_status_raises_access_denied(self) -> None:
+        flow, _transport = _flow([HttpResponseDTO(status_code=403)])
+
+        with pytest.raises(AccessDeniedError, match="từ chối"):
             asyncio.run(flow.acquire_pifd_token({}))
 
     def test_identity_confirmation_raises_restricted(self) -> None:
@@ -556,6 +649,107 @@ class TestAcquirePifdToken:
 
         with pytest.raises(BalanceApiUnavailableError):
             asyncio.run(flow.acquire_pifd_token({}))
+
+
+@pytest.mark.unit
+class TestExchangeAmcJwt:
+    """Verify the manually followed AMC redirect chain never leaks cookies."""
+
+    def test_valid_microsoft_redirect_returns_jwt(self) -> None:
+        flow, transport = _flow(
+            [
+                HttpResponseDTO(
+                    status_code=302,
+                    headers={"Location": "https://login.live.com/auth/complete"},
+                    cookies={"AMCSecAuthJWT": "amc-token"},
+                    url="https://account.microsoft.com/",
+                )
+            ]
+        )
+
+        token, cookies = asyncio.run(flow.exchange_amc_jwt({"MSPAuth": "auth"}))
+
+        assert token == "amc-token"
+        assert cookies["AMCSecAuthJWT"] == "amc-token"
+        assert transport.requests[0]["url"] == "https://account.microsoft.com/"
+
+    def test_follows_allowed_redirect_before_collecting_jwt(self) -> None:
+        flow, transport = _flow(
+            [
+                HttpResponseDTO(
+                    status_code=302,
+                    headers={"Location": "https://login.live.com/auth/complete"},
+                    url="https://account.microsoft.com/",
+                ),
+                HttpResponseDTO(
+                    status_code=200,
+                    cookies={"AMCSecAuthJWT": "amc-token"},
+                    url="https://login.live.com/auth/complete",
+                ),
+            ]
+        )
+
+        token, _cookies = asyncio.run(flow.exchange_amc_jwt({"MSPAuth": "auth"}))
+
+        assert token == "amc-token"
+        assert transport.requests[1]["url"] == "https://login.live.com/auth/complete"
+
+    @pytest.mark.parametrize(
+        "destination",
+        [
+            "https://evil.example/steal",
+            "//evil.example/steal",
+            "http://account.microsoft.com/done",
+            "https://account.microsoft.com@evil.example/steal",
+            "https://account.microsoft.com:8443/done",
+        ],
+    )
+    def test_rejects_untrusted_redirect_without_forwarding_cookies(self, destination: str) -> None:
+        flow, transport = _flow(
+            [
+                HttpResponseDTO(
+                    status_code=302,
+                    headers={"Location": destination},
+                    url="https://account.microsoft.com/",
+                )
+            ]
+        )
+
+        with pytest.raises(UntrustedRedirectError):
+            asyncio.run(flow.exchange_amc_jwt({"MSPAuth": "secret"}))
+
+        assert len(transport.requests) == 1
+        assert transport.requests[0]["cookies"] == {"MSPAuth": "secret"}
+
+    def test_activates_cooldown_on_rate_limit(self) -> None:
+        tracker = HostCooldownTracker()
+        flow = MicrosoftAuthFlow(
+            MockHttpTransport(
+                [HttpResponseDTO(status_code=429, url="https://account.microsoft.com/")]
+            ),
+            RecordingJitter(),
+            tracker,
+        )
+
+        with pytest.raises(RateLimitedError):
+            asyncio.run(flow.exchange_amc_jwt({}))
+
+        assert tracker.is_blocked("https://account.microsoft.com/") is True
+
+    def test_activates_cooldown_on_access_denied(self) -> None:
+        tracker = HostCooldownTracker()
+        flow = MicrosoftAuthFlow(
+            MockHttpTransport(
+                [HttpResponseDTO(status_code=403, url="https://account.microsoft.com/")]
+            ),
+            RecordingJitter(),
+            tracker,
+        )
+
+        with pytest.raises(AccessDeniedError):
+            asyncio.run(flow.exchange_amc_jwt({}))
+
+        assert tracker.is_blocked("https://account.microsoft.com/") is True
 
 
 @pytest.mark.unit

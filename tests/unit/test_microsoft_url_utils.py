@@ -2,9 +2,13 @@
 
 import pytest
 
+from xbox_manager.core.exceptions import UntrustedRedirectError
 from xbox_manager.infrastructure.microsoft.url_utils import (
+    ALLOWED_MICROSOFT_REDIRECT_HOSTS,
     MicrosoftUrlCategory,
     MicrosoftUrlClassifier,
+    resolve_microsoft_redirect,
+    validate_microsoft_redirect_url,
 )
 
 LOGIN_START_URL = (
@@ -104,6 +108,53 @@ class TestOauthDesktopDetection:
     )
     def test_authorize_or_restricted_urls_return_false(self, url: str) -> None:
         assert MicrosoftUrlClassifier.is_oauth_desktop_redirect(url) is False
+
+
+@pytest.mark.unit
+class TestRedirectValidation:
+    """Verify redirect destinations stay on allowlisted Microsoft HTTPS origins."""
+
+    @pytest.mark.parametrize("host", sorted(ALLOWED_MICROSOFT_REDIRECT_HOSTS))
+    def test_allows_https_allowlisted_hosts(self, host: str) -> None:
+        url = f"https://{host}/auth/complete"
+
+        assert validate_microsoft_redirect_url(url) == url
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://evil.example/steal",
+            "http://account.microsoft.com/done",
+            "//account.microsoft.com/done",
+            "https://account.microsoft.com@evil.example/steal",
+            "https://account.microsoft.com:8443/done",
+            "https://login.live.com.evil.example/done",
+            "javascript:alert(1)",
+            "",
+        ],
+    )
+    def test_rejects_untrusted_or_insecure_destinations(self, url: str) -> None:
+        with pytest.raises(UntrustedRedirectError):
+            validate_microsoft_redirect_url(url)
+
+    def test_resolves_relative_location_against_validated_base(self) -> None:
+        resolved = resolve_microsoft_redirect(
+            "https://login.live.com/ppsecure/post.srf", "/auth/complete"
+        )
+
+        assert resolved == "https://login.live.com/auth/complete"
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "https://evil.example/steal",
+            "//evil.example/steal",
+            "http://login.live.com/done",
+        ],
+    )
+    def test_rejects_untrusted_resolved_location(self, location: str) -> None:
+        with pytest.raises(UntrustedRedirectError):
+            resolve_microsoft_redirect("https://login.live.com/ppsecure/post.srf", location)
 
 
 @pytest.mark.unit

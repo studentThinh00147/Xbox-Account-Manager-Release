@@ -1,6 +1,7 @@
 """Patchright based Microsoft session harvesting."""
 
 import asyncio
+import logging
 from typing import Any
 
 from patchright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
@@ -27,6 +28,8 @@ LOGIN_START_URL = (
     "&scope=service::user.auth.xboxlive.com::MBI_SSL"
     "&redirect_uri=https://login.live.com/oauth20_desktop.srf"
 )
+
+logger = logging.getLogger("xbox_manager.harvester")
 
 
 class PatchrightSessionHarvester(SessionHarvesterProtocol):
@@ -193,7 +196,13 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
 
     async def _extract_cookies(self, context: BrowserContext) -> dict[str, str]:
         cookies: dict[str, str] = {}
-        for cookie in await context.cookies():
+        try:
+            raw_cookies = await context.cookies(
+                ["https://login.live.com", "https://account.microsoft.com"]
+            )
+        except TypeError:
+            raw_cookies = await context.cookies()
+        for cookie in raw_cookies:
             name = cookie.get("name")
             value = cookie.get("value")
             if name and value:

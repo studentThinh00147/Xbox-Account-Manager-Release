@@ -975,7 +975,7 @@ class TestSqliteAccountPaginationProjectionAndTargetedUpdates:
             (AccountSortField.IDENTIFIER, True, ["gamma", "beta", "alpha"]),
             (AccountSortField.DISPLAY_NAME, False, ["alpha", "beta", "gamma"]),
             (AccountSortField.DISPLAY_NAME, True, ["gamma", "beta", "alpha"]),
-            (AccountSortField.BALANCE_AMOUNT, False, ["beta", "gamma", "alpha"]),
+            (AccountSortField.BALANCE_AMOUNT, False, ["gamma", "alpha", "beta"]),
             (AccountSortField.BALANCE_AMOUNT, True, ["alpha", "gamma", "beta"]),
             (AccountSortField.LAST_SYNC_STATUS, False, ["beta", "gamma", "alpha"]),
             (AccountSortField.LAST_SYNC_STATUS, True, ["alpha", "gamma", "beta"]),
@@ -1162,3 +1162,71 @@ class TestSqliteAccountPaginationProjectionAndTargetedUpdates:
         assert cleared.encrypted_password_blob == b"password-alpha"
         assert cleared.balance_amount == 10.0
         assert cleared.balance_currency == "USD"
+
+    def test_country_filtering_sorting_and_distinct_aggregation(
+        self,
+        in_memory_db: sqlite3.Connection,
+        sample_account_factory: Callable[..., Account],
+    ) -> None:
+        repo = SqliteAccountRepository(in_memory_db)
+        repo.create(
+            sample_account_factory(identifier="us1@outlook.com", country="US", balance_amount=15.0)
+        )
+        repo.create(
+            sample_account_factory(identifier="us2@outlook.com", country="US", balance_amount=5.0)
+        )
+        repo.create(
+            sample_account_factory(identifier="tr1@outlook.com", country="TR", balance_amount=20.0)
+        )
+        repo.create(
+            sample_account_factory(
+                identifier="no_country@outlook.com", country=None, balance_amount=None
+            )
+        )
+
+        summary = repo.list_distinct_countries()
+        assert summary == [("US", 2), ("TR", 1)]
+
+        us_rows = repo.search_and_filter_rows(AccountFilterDTO(country="US"))
+        assert len(us_rows) == 2
+        assert {row.identifier for row in us_rows} == {"us1@outlook.com", "us2@outlook.com"}
+
+        tr_count = repo.count_and_filter(AccountFilterDTO(country="tr"))
+        assert tr_count == 1
+
+        sorted_asc = repo.search_and_filter_rows(
+            AccountFilterDTO(),
+            sort_field=AccountSortField.COUNTRY,
+            sort_desc=False,
+        )
+        assert [r.country for r in sorted_asc] == [None, "TR", "US", "US"]
+
+    def test_delete_by_identifier_removes_record(
+        self,
+        in_memory_db: sqlite3.Connection,
+        sample_account_factory: Callable[..., Account],
+    ) -> None:
+        repo = SqliteAccountRepository(in_memory_db)
+        repo.create(sample_account_factory(identifier="remove.me@outlook.com"))
+        assert repo.exists_by_identifier("remove.me@outlook.com") is True
+
+        assert repo.delete_by_identifier("remove.me@outlook.com") is True
+        assert repo.exists_by_identifier("remove.me@outlook.com") is False
+        assert repo.delete_by_identifier("remove.me@outlook.com") is False
+
+    def test_filter_by_display_name_in_sqlite(
+        self,
+        in_memory_db: sqlite3.Connection,
+        sample_account_factory: Callable[..., Account],
+    ) -> None:
+        repo = SqliteAccountRepository(in_memory_db)
+        repo.create(
+            sample_account_factory(identifier="user1@outlook.com", display_name="Master Chief")
+        )
+        repo.create(
+            sample_account_factory(identifier="user2@outlook.com", display_name="Cortana AI")
+        )
+
+        chief_rows = repo.search_and_filter_rows(AccountFilterDTO(display_name="Chief"))
+        assert len(chief_rows) == 1
+        assert chief_rows[0].identifier == "user1@outlook.com"

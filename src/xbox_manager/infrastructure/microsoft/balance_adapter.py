@@ -1,11 +1,15 @@
 """BalanceSourceProtocol implementation for Microsoft stored value accounts."""
 
+import asyncio
 import json
+import math
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from xbox_manager.core.entities import Account
 from xbox_manager.core.exceptions import (
+    AccessDeniedError,
     AuthenticationError,
     BalanceApiUnavailableError,
     InvalidBalancePayloadError,
@@ -19,12 +23,27 @@ from xbox_manager.core.protocols import (
 )
 from xbox_manager.core.value_objects import AuthState, BalanceSource
 from xbox_manager.infrastructure.microsoft.auth_flow import MicrosoftAuthFlow
+from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker, parse_retry_after
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
+from xbox_manager.infrastructure.microsoft.profile_parser import extract_profile_from_jwt
 from xbox_manager.infrastructure.microsoft.session import MicrosoftSessionData
 from xbox_manager.infrastructure.microsoft.transport import HttpTransportProtocol
 
 BALANCE_URL = "https://paymentinstruments.mp.microsoft.com/v6.0/users/me/paymentInstrumentsEx?status=active,removed&language=en-GB"
 ADDRESS_URL = "https://paymentinstruments.mp.microsoft.com/v6.0/users/me/addresses"
+
+
+@dataclass(slots=True)
+class FlowAudit:
+    fast_path_auth: bool = False
+    jwt_profile_extracted: bool = False
+    jwt_name: str | None = None
+    jwt_country: str | None = None
+    fallback_address_called: bool = False
+    fallback_address_reason: str = "Not needed"
+    balance_api_called: bool = False
+    balance_amount: float | None = None
+    balance_currency: str | None = None
 
 
 class MicrosoftBalanceAdapter(BalanceSourceProtocol):
@@ -34,26 +53,63 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
         transport: HttpTransportProtocol,
         jitter: JitterPolicy | None = None,
         harvester: SessionHarvesterProtocol | None = None,
+        cooldown_tracker: HostCooldownTracker | None = None,
     ) -> None:
         self.secret_store = secret_store
         self.transport = transport
         self.jitter = jitter or JitterPolicy()
-        self.auth_flow = MicrosoftAuthFlow(transport, self.jitter)
+        self.cooldown_tracker = cooldown_tracker or HostCooldownTracker()
+        self.auth_flow = MicrosoftAuthFlow(transport, self.jitter, self.cooldown_tracker)
         self.harvester = harvester
+        self.slow_semaphore: asyncio.Semaphore | None = None
+        self.flow_audit: FlowAudit = FlowAudit()
 
     def _load_session(self, account: Account) -> MicrosoftSessionData:
         if account.encrypted_secret_blob is None:
             return MicrosoftSessionData()
         try:
-            return MicrosoftSessionData.deserialize(
+            session = MicrosoftSessionData.deserialize(
                 self.secret_store.decrypt(account.encrypted_secret_blob)
             )
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
             raise AuthenticationError("Dữ liệu phiên Microsoft không hợp lệ.") from error
+        self._apply_profile_from_jwt(account, session)
+        return session
+
+    def _apply_profile_from_jwt(self, account: Account, session: MicrosoftSessionData) -> None:
+        jwt_token = session.cookies.get("AMCSecAuthJWT")
+        if not jwt_token:
+            return
+        profile = extract_profile_from_jwt(jwt_token)
+        if profile is None:
+            return
+        self.flow_audit.jwt_profile_extracted = True
+        self.flow_audit.jwt_name = profile.name
+        self.flow_audit.jwt_country = profile.country
+        if account.display_name is None and profile.name:
+            account.display_name = profile.name
+        if account.country is None and profile.country:
+            account.country = profile.country
+        if session.country_code is None and profile.country:
+            session.country_code = profile.country
+        if profile.country:
+            session.country_checked = True
 
     def _store_session(self, account: Account, session: MicrosoftSessionData) -> None:
         account.encrypted_secret_blob = self.secret_store.encrypt(session.serialize())
         account.auth_state = AuthState.AUTHENTICATED
+
+    async def enrich_profile(self, account: Account, session: MicrosoftSessionData) -> bool:
+        if account.display_name is not None and account.country is not None:
+            return False
+        if not session.has_authenticated_cookies():
+            return False
+        jwt_token, updated_cookies = await self.auth_flow.exchange_amc_jwt(session.cookies)
+        if jwt_token:
+            session.cookies = updated_cookies
+            self._apply_profile_from_jwt(account, session)
+            return True
+        return False
 
     async def _request_json(self, url: str, token: str) -> Any:
         if token.startswith(("Bearer ", "MSADELEGATE1.0=")):
@@ -68,16 +124,26 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
             "Referer": "https://account.microsoft.com/",
             "Accept": "application/json",
         }
+        self.cooldown_tracker.ensure_available(url)
         response = await self.transport.request("GET", url, headers=headers)
         if response.status_code == 401:
             raise TokenExpiredError("Token thanh toán Microsoft đã hết hạn.")
         if response.status_code == 429:
-            value = response.get_header("Retry-After")
-            try:
-                retry_after = int(value) if value else None
-            except ValueError:
-                retry_after = None
-            raise RateLimitedError("Bị giới hạn tần suất yêu cầu.", retry_after_seconds=retry_after)
+            retry_header = response.get_header("Retry-After")
+            self.cooldown_tracker.activate(url, retry_after=retry_header, status_code=429)
+            retry_after = parse_retry_after(retry_header)
+            raise RateLimitedError(
+                "Bị giới hạn tần suất yêu cầu.",
+                retry_after_seconds=math.ceil(retry_after) if retry_after is not None else None,
+            )
+        if response.status_code == 403:
+            retry_header = response.get_header("Retry-After")
+            self.cooldown_tracker.activate(url, retry_after=retry_header, status_code=403)
+            retry_after = parse_retry_after(retry_header)
+            raise AccessDeniedError(
+                "Microsoft từ chối quyền truy cập yêu cầu số dư.",
+                retry_after_seconds=math.ceil(retry_after) if retry_after is not None else None,
+            )
         if response.status_code >= 500:
             raise BalanceApiUnavailableError("Máy chủ Microsoft không phản hồi.")
         if response.status_code < 200 or response.status_code >= 300:
@@ -90,6 +156,7 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
     async def _read_balance(self, session: MicrosoftSessionData) -> tuple[float | None, str | None]:
         if session.pifd_token is None:
             raise AuthenticationError("Thiếu token thanh toán Microsoft.")
+        self.flow_audit.balance_api_called = True
         payload = await self._request_json(BALANCE_URL, session.pifd_token)
         if not isinstance(payload, list):
             raise InvalidBalancePayloadError("Không thể phân tích dữ liệu số dư.")
@@ -110,10 +177,17 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
             except (TypeError, ValueError) as error:
                 raise InvalidBalancePayloadError("Không thể phân tích dữ liệu số dư.") from error
             currency = details.get("currency")
-            return amount, str(currency).upper() if currency is not None else None
+            currency_str = str(currency).upper() if currency is not None else None
+            self.flow_audit.balance_amount = amount
+            self.flow_audit.balance_currency = currency_str
+            return amount, currency_str
+        self.flow_audit.balance_amount = None
+        self.flow_audit.balance_currency = None
         return None, None
 
-    async def _read_country(self, session: MicrosoftSessionData) -> str | None:
+    async def _read_country(
+        self, session: MicrosoftSessionData, account: Account | None = None
+    ) -> str | None:
         if session.pifd_token is None:
             return None
         await self.jitter.apply_jitter(JitterStage.FALLBACK)
@@ -124,8 +198,29 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
             if isinstance(address, dict):
                 country = address.get("country")
                 if isinstance(country, str) and country:
-                    return country.upper()
+                    country_code = country.strip().upper()
+                    if len(country_code) == 2 and country_code.isalpha():
+                        if account is not None and account.display_name is None:
+                            account.display_name = self._display_name_from_address(address)
+                        return country_code
+                if account is not None and account.display_name is None:
+                    account.display_name = self._display_name_from_address(address)
         return None
+
+    @staticmethod
+    def _display_name_from_address(address: dict[str, Any]) -> str | None:
+        for field in ("recipientName", "name"):
+            value = address.get(field)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        first_name = address.get("firstName")
+        last_name = address.get("lastName")
+        name = " ".join(
+            part.strip()
+            for part in (first_name, last_name)
+            if isinstance(part, str) and part.strip()
+        )
+        return name or None
 
     async def _acquire_token(self, session: MicrosoftSessionData) -> None:
         token, lifetime = await self.auth_flow.acquire_pifd_token(session.cookies)
@@ -141,21 +236,34 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
             password = self.secret_store.decrypt(account.encrypted_password_blob).decode("utf-8")
         except (ValueError, UnicodeDecodeError) as error:
             raise AuthenticationError("Không thể giải mã thông tin đăng nhập Microsoft.") from error
-        if self.harvester is not None:
-            session.cookies = await self.harvester.harvest_session(account.identifier, password)
+        if self.slow_semaphore is None:
+            await self._perform_full_login(account, session, password)
         else:
-            ppft, url_post, cookies = await self.auth_flow.initialize_login_session()
-            session.cookies = await self.auth_flow.authenticate_credentials(
-                account.identifier, password, ppft, url_post, cookies
-            )
+            async with self.slow_semaphore:
+                await self._perform_full_login(account, session, password)
         await self.jitter.apply_jitter(JitterStage.NAVIGATION)
         await self._acquire_token(session)
+        self._apply_profile_from_jwt(account, session)
+
+    async def _perform_full_login(
+        self, account: Account, session: MicrosoftSessionData, password: str
+    ) -> None:
+        if self.harvester is not None:
+            session.cookies = await self.harvester.harvest_session(account.identifier, password)
+            return
+        ppft, url_post, cookies = await self.auth_flow.initialize_login_session()
+        session.cookies = await self.auth_flow.authenticate_credentials(
+            account.identifier, password, ppft, url_post, cookies
+        )
 
     async def fetch_balance(
         self, account: Account
     ) -> tuple[float | None, str | None, BalanceSource]:
         session = self._load_session(account)
-        if not session.token_is_valid():
+        if session.token_is_valid():
+            self.flow_audit.fast_path_auth = True
+        else:
+            self.flow_audit.fast_path_auth = False
             if session.has_authenticated_cookies():
                 try:
                     await self._acquire_token(session)
@@ -167,6 +275,8 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
         try:
             amount, currency = await self._read_balance(session)
         except TokenExpiredError:
+            session.pifd_token = None
+            session.pifd_expires_at = None
             try:
                 await self._acquire_token(session)
             except TokenExpiredError:
@@ -174,7 +284,35 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
                     raise
                 await self._full_login(account, session)
             amount, currency = await self._read_balance(session)
-        if amount is None:
-            session.country_code = await self._read_country(session)
+        self._apply_profile_from_jwt(account, session)
+        if session.country_code is None and account.country is not None:
+            session.country_code = account.country
+        if account.country is None and session.country_code is not None:
+            account.country = session.country_code
+        if session.country_code is not None:
+            session.country_checked = True
+            self.flow_audit.fallback_address_called = False
+            self.flow_audit.fallback_address_reason = "Country already known"
+        elif session.country_checked:
+            self.flow_audit.fallback_address_called = False
+            self.flow_audit.fallback_address_reason = "Country already checked"
+        else:
+            session.country_checked = True
+            self.flow_audit.fallback_address_called = True
+            self.flow_audit.fallback_address_reason = "Country missing from JWT and session"
+            try:
+                fetched_country = await self._read_country(session, account)
+                if fetched_country is not None:
+                    session.country_code = fetched_country
+                    account.country = fetched_country
+            except (RateLimitedError, AccessDeniedError):
+                pass
+            except Exception:
+                pass
+        if session.country_code is not None:
+            account.country = session.country_code
         self._store_session(account, session)
         return amount, currency, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
+
+    async def close(self) -> None:
+        await self.transport.close()
