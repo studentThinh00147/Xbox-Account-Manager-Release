@@ -2,15 +2,17 @@
 
 import logging
 
-from xbox_manager.core.entities import (
+from xbox_manager.core.dto import (
     UNSET,
-    Account,
     AccountBatchItemDTO,
     AccountCreateDTO,
     AccountFilterDTO,
     AccountListItemDTO,
     AccountPageDTO,
     AccountUpdateDTO,
+)
+from xbox_manager.core.entities import (
+    Account,
 )
 from xbox_manager.core.exceptions import (
     AccountDuplicateError,
@@ -21,8 +23,9 @@ from xbox_manager.core.exceptions import (
     ValidationError,
 )
 from xbox_manager.core.protocols import AccountRepositoryProtocol, SecretStoreProtocol
+from xbox_manager.core.sanitizer import mask_email
 from xbox_manager.core.value_objects import AccountSortField, AuthState, SyncStatus
-from xbox_manager.infrastructure.security.sanitizer import mask_email
+from xbox_manager.services.credential_line_parser import CredentialLineParser
 
 MAX_ACCOUNT_LIMIT = 50_000
 MAX_PASSWORD_LENGTH = 1024
@@ -43,6 +46,7 @@ class AccountService:
         self._repo = repository
         self._secret_store = secret_store
         self._logger = logging.getLogger("xbox_manager.accounts")
+        self._credential_line_parser = CredentialLineParser()
 
     def create_account(self, dto: AccountCreateDTO) -> Account:
         """Validate and persist a new account with secure default state."""
@@ -290,14 +294,11 @@ class AccountService:
         for index, line in enumerate(lines, start=1):
             if not line.strip():
                 continue
-            delimiters = [(line.find(delimiter), delimiter) for delimiter in (":", ",", "\t", ";")]
-            delimiters = [(idx, delimiter) for idx, delimiter in delimiters if idx >= 0]
-            if not delimiters:
+            parsed_line = self._credential_line_parser.parse(line)
+            if parsed_line is None:
                 error_lines.append(f"Row {index}: Missing delimiter")
                 continue
-            delimiter_index, delimiter = min(delimiters)
-            identifier = line[:delimiter_index].strip().lower()
-            password = line[delimiter_index + len(delimiter) :].strip()
+            identifier, password = parsed_line
             try:
                 if (
                     not identifier

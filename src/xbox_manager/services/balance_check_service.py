@@ -2,9 +2,11 @@
 
 import asyncio
 from datetime import UTC, datetime
-from typing import Protocol
+from time import perf_counter
+from typing import Self
 
-from xbox_manager.core.entities import Account
+from xbox_manager.core.circuit_breaker import AccountCircuitBreaker
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccessDeniedError,
     AuthenticationError,
@@ -12,73 +14,101 @@ from xbox_manager.core.exceptions import (
     RateLimitedError,
     RecordNotFoundError,
 )
-from xbox_manager.core.protocols import AccountRepositoryProtocol, BalanceSourceProtocol
-from xbox_manager.core.value_objects import AuthState, SyncStatus
-from xbox_manager.infrastructure.microsoft.circuit_breaker import AccountCircuitBreaker
+from xbox_manager.core.protocols import (
+    BalanceCheckRepositoryProtocol,
+    BalanceSourceProtocol,
+)
+from xbox_manager.core.value_objects import AuthState, BatchStatus, SyncStatus, TriggerType
 
 
-class ConcurrentBalanceSourceProtocol(BalanceSourceProtocol, Protocol):
-    slow_semaphore: asyncio.Semaphore | None
+class ClosableBalanceSourceProtocol(BalanceSourceProtocol):
+    async def close(self) -> None: ...
 
 
 class BalanceCheckService:
     """Run bounded balance checks and persist each account result."""
 
+    IMMEDIATE_WRITE_LIMIT = 5
+    DEFAULT_CHUNK_SIZE = 50
+    DEFAULT_FLUSH_INTERVAL_SECONDS = 1.0
+
     def __init__(
         self,
-        repository: AccountRepositoryProtocol,
-        balance_source: ConcurrentBalanceSourceProtocol,
+        repository: BalanceCheckRepositoryProtocol,
+        balance_source: ClosableBalanceSourceProtocol,
         fast_concurrency: int = 10,
-        slow_concurrency: int = 3,
         circuit_breaker: AccountCircuitBreaker | None = None,
-        chunk_size: int = 25,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        flush_interval_seconds: float = DEFAULT_FLUSH_INTERVAL_SECONDS,
     ) -> None:
         self._repo = repository
         self._balance_source = balance_source
         self._fast_semaphore = asyncio.Semaphore(max(1, fast_concurrency))
-        self._slow_semaphore = asyncio.Semaphore(max(1, slow_concurrency))
-        self._balance_source.slow_semaphore = self._slow_semaphore
         self._circuit_breaker = circuit_breaker or AccountCircuitBreaker()
         self._chunk_size = max(1, chunk_size)
+        self._flush_interval_seconds = max(0.01, flush_interval_seconds)
 
-    def _flush_buffer(self, buffer: list[Account]) -> None:
+    async def close(self) -> None:
+        await self._balance_source.close()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+        await self.close()
+
+    async def _flush_buffer(self, buffer: list[Account]) -> None:
         if not buffer:
             return
-        for account in buffer:
-            self._repo.update(account)
+        self._repo.update_many(buffer)
         buffer.clear()
 
-    def _record_failure(self, account: Account, write_through: bool = True) -> Account:
+    def _record_failure(
+        self,
+        account: Account,
+        error: Exception,
+        failures: list[tuple[int, Exception]] | None,
+        write_through: bool,
+    ) -> Account:
         self._circuit_breaker.record_failure(account.identifier)
         account.last_sync_status = SyncStatus.FAILED
+        if account.id is not None and failures is not None:
+            failures.append((account.id, error))
         if write_through:
             self._repo.update(account)
         return account
 
-    async def _execute_check(self, account_id: int, write_through: bool = True) -> Account:
+    async def _execute_check(
+        self,
+        account_id: int,
+        write_through: bool,
+        failures: list[tuple[int, Exception]] | None = None,
+    ) -> Account:
         account = self._repo.get_by_id(account_id)
         if account is None:
             raise RecordNotFoundError(f"Account with id {account_id} not found.")
         if self._circuit_breaker.is_open(account.identifier):
-            account.last_sync_status = SyncStatus.FAILED
-            if write_through:
-                self._repo.update(account)
-            return account
+            return self._record_failure(
+                account,
+                RuntimeError("Account circuit breaker is open."),
+                failures,
+                write_through,
+            )
         account.last_sync_status = SyncStatus.SYNCING
         if write_through:
             self._repo.update(account)
         async with self._fast_semaphore:
             try:
                 amount, currency, source = await self._balance_source.fetch_balance(account)
-            except AccessDeniedError:
-                return self._record_failure(account, write_through=write_through)
-            except AuthenticationError:
+            except AccessDeniedError as error:
+                return self._record_failure(account, error, failures, write_through)
+            except AuthenticationError as error:
                 account.auth_state = AuthState.NEEDS_REAUTH
-                return self._record_failure(account, write_through=write_through)
-            except (BalanceApiUnavailableError, RateLimitedError, OSError, TimeoutError):
-                return self._record_failure(account, write_through=write_through)
-            except Exception:
-                return self._record_failure(account, write_through=write_through)
+                return self._record_failure(account, error, failures, write_through)
+            except (BalanceApiUnavailableError, RateLimitedError, OSError, TimeoutError) as error:
+                return self._record_failure(account, error, failures, write_through)
+            except Exception as error:
+                return self._record_failure(account, error, failures, write_through)
             self._circuit_breaker.record_success(account.identifier)
         account.balance_amount = amount
         account.balance_currency = currency
@@ -105,24 +135,128 @@ class BalanceCheckService:
         unique_ids = list(dict.fromkeys(account_ids))
         if not unique_ids:
             return []
+        started = perf_counter()
+        immediate_write = len(unique_ids) <= self.IMMEDIATE_WRITE_LIMIT
         effective_chunk_size = max(1, chunk_size if chunk_size is not None else self._chunk_size)
+        batch = self._repo.create_sync_batch(
+            SyncBatch(
+                trigger_type=(
+                    TriggerType.MANUAL_SINGLE
+                    if len(unique_ids) == 1
+                    else TriggerType.MANUAL_SELECTED
+                ),
+                total_accounts=len(unique_ids),
+            )
+        )
+        failures: list[tuple[int, Exception]] = []
+        errors: list[SyncAccountError] = []
         buffer: list[Account] = []
         results_by_id: dict[int, Account] = {}
-        tasks = [
-            asyncio.create_task(self._execute_check(account_id, write_through=False))
+        task_to_id = {
+            asyncio.create_task(
+                self._execute_check(
+                    account_id,
+                    write_through=False,
+                    failures=failures,
+                )
+            ): account_id
             for account_id in unique_ids
-        ]
+        }
+        pending = set(task_to_id)
+        loop = asyncio.get_running_loop()
+        last_flush = loop.time()
+        uncaught_error: Exception | None = None
+        cancelled_count = 0
         try:
-            for future in asyncio.as_completed(tasks):
-                account = await future
-                if account.id is not None:
-                    results_by_id[account.id] = account
-                buffer.append(account)
-                if len(buffer) >= effective_chunk_size:
-                    self._flush_buffer(buffer)
+            while pending:
+                timeout = max(
+                    0.0,
+                    self._flush_interval_seconds - (loop.time() - last_flush),
+                )
+                completed, pending = await asyncio.wait(
+                    pending,
+                    timeout=timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not completed:
+                    if not immediate_write:
+                        await self._flush_buffer(buffer)
+                        last_flush = loop.time()
+                    continue
+                for task in completed:
+                    try:
+                        account = task.result()
+                    except asyncio.CancelledError:
+                        cancelled_count += 1
+                        continue
+                    except Exception as error:
+                        if uncaught_error is None:
+                            uncaught_error = error
+                        continue
+                    if account.id is not None:
+                        results_by_id[account.id] = account
+                        if not immediate_write:
+                            buffer.append(account)
+                    if not immediate_write and len(buffer) >= effective_chunk_size:
+                        await self._flush_buffer(buffer)
+                        last_flush = loop.time()
+                    elif immediate_write and account.id is not None:
+                        self._repo.update(account)
+                if (
+                    not immediate_write
+                    and buffer
+                    and loop.time() - last_flush >= self._flush_interval_seconds
+                ):
+                    await self._flush_buffer(buffer)
+                    last_flush = loop.time()
         finally:
-            self._flush_buffer(buffer)
-        return [results_by_id[aid] for aid in unique_ids if aid in results_by_id]
+            for task in pending:
+                task.cancel()
+            if pending:
+                task_results = await asyncio.gather(*pending, return_exceptions=True)
+                cancelled_count += sum(
+                    isinstance(result, asyncio.CancelledError) for result in task_results
+                )
+            await self._flush_buffer(buffer)
+            if batch.id is not None:
+                errors.extend(
+                    SyncAccountError(
+                        batch_id=batch.id,
+                        account_id=account_id,
+                        error_code=type(error).__name__,
+                        error_message=type(error).__name__,
+                    )
+                    for account_id, error in failures
+                )
+            failed_count = sum(
+                account.last_sync_status == SyncStatus.FAILED for account in results_by_id.values()
+            )
+            failed_count += sum(
+                account_id not in results_by_id for account_id in task_to_id.values()
+            )
+            if errors:
+                self._repo.record_sync_errors_bulk(errors)
+            batch.finished_at = datetime.now(UTC)
+            batch.duration_ms = max(0, round((perf_counter() - started) * 1000))
+            batch.success_count = len(results_by_id) - sum(
+                account.last_sync_status == SyncStatus.FAILED for account in results_by_id.values()
+            )
+            batch.failed_count = failed_count
+            batch.cancelled_count = cancelled_count
+            if cancelled_count:
+                batch.status = BatchStatus.CANCELLED
+            elif failed_count == batch.total_accounts:
+                batch.status = BatchStatus.FAILED
+            elif failed_count:
+                batch.status = BatchStatus.PARTIAL_SUCCESS
+            else:
+                batch.status = BatchStatus.SUCCESS
+            self._repo.update_sync_batch(batch)
+        if uncaught_error is not None:
+            raise uncaught_error
+        return [
+            results_by_id[account_id] for account_id in unique_ids if account_id in results_by_id
+        ]
 
     async def check_account_by_identifier(self, identifier: str) -> Account:
         account = self._repo.get_by_identifier(identifier)

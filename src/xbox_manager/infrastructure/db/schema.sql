@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS sync_batches (
         trigger_type IN ('MANUAL_ALL', 'MANUAL_SELECTED', 'MANUAL_SINGLE', 'RETRY_FAILED')
     ),
     CONSTRAINT chk_batches_status CHECK (
-        status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')
+        status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED', 'PARTIAL_SUCCESS')
     ),
     CONSTRAINT chk_batches_counts CHECK (
         total_accounts >= 0 AND success_count >= 0 AND failed_count >= 0 AND cancelled_count >= 0

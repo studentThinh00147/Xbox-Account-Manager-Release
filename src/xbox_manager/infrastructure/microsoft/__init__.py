@@ -1,8 +1,8 @@
 """Microsoft/Xbox internal and reverse login adapter package."""
 
+from xbox_manager.core.circuit_breaker import AccountCircuitBreaker
 from xbox_manager.infrastructure.microsoft.auth_flow import MicrosoftAuthFlow
 from xbox_manager.infrastructure.microsoft.balance_adapter import MicrosoftBalanceAdapter
-from xbox_manager.infrastructure.microsoft.circuit_breaker import AccountCircuitBreaker
 from xbox_manager.infrastructure.microsoft.cookie_gate import CookieAuthenticityGate
 from xbox_manager.infrastructure.microsoft.cooldown import (
     HostCooldownTracker,
@@ -26,7 +26,6 @@ from xbox_manager.infrastructure.microsoft.transport import (
     CurlCffiTransport,
     HttpResponseDTO,
     HttpTransportProtocol,
-    MockHttpTransport,
 )
 from xbox_manager.infrastructure.microsoft.url_utils import (
     ALLOWED_MICROSOFT_REDIRECT_HOSTS,
@@ -54,7 +53,6 @@ __all__ = [
     "MicrosoftSessionData",
     "MicrosoftUrlCategory",
     "MicrosoftUrlClassifier",
-    "MockHttpTransport",
     "PatchrightSessionHarvester",
     "apply_jitter",
     "extract_fmhf_params",

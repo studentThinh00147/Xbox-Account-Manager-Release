@@ -3,14 +3,12 @@
 import sqlite3
 from datetime import UTC, datetime
 
-from xbox_manager.core.entities import (
-    Account,
+from xbox_manager.core.dto import (
     AccountBalanceUpdateDTO,
     AccountFilterDTO,
     AccountListItemDTO,
-    SyncAccountError,
-    SyncBatch,
 )
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccountDuplicateError,
     PersistenceError,
@@ -440,6 +438,50 @@ class SqliteAccountRepository:
             account.updated_at = refetched.updated_at
         return account
 
+    def update_many(self, accounts: list[Account]) -> None:
+        if not accounts:
+            return
+        if any(account.id is None for account in accounts):
+            raise PersistenceError("Cannot update accounts without ids.")
+        query = """
+            UPDATE accounts
+            SET display_name = ?,
+                country = ?,
+                note = ?,
+                tags = ?,
+                auth_state = ?,
+                encrypted_secret_blob = ?,
+                encrypted_password_blob = ?,
+                balance_amount = ?,
+                balance_currency = ?,
+                balance_updated_at = ?,
+                balance_source = ?,
+                last_sync_status = ?
+            WHERE id = ?;
+        """
+        rows = [
+            (
+                account.display_name,
+                account.country,
+                account.note,
+                account.tags,
+                account.auth_state.value,
+                account.encrypted_secret_blob,
+                account.encrypted_password_blob,
+                account.balance_amount,
+                account.balance_currency,
+                _format_datetime(account.balance_updated_at),
+                account.balance_source.value if account.balance_source else None,
+                account.last_sync_status.value,
+                account.id,
+            )
+            for account in accounts
+        ]
+        with transaction(self._conn) as cursor:
+            cursor.executemany(query, rows)
+            if cursor.rowcount != len(rows):
+                raise RecordNotFoundError("One or more accounts to update were not found.")
+
     def create_bulk(self, accounts: list[Account]) -> int:
         """Insert account entities using one transaction and an executemany batch."""
         if not accounts:
@@ -769,5 +811,8 @@ class SqliteAccountRepository:
         with transaction(self._conn) as cursor:
             cursor.execute(query, (str(days),))
             deleted_count = cursor.rowcount
-            cursor.execute("PRAGMA incremental_vacuum;")
+            cursor.execute("PRAGMA auto_vacuum;")
+            auto_vacuum_mode = cursor.fetchone()
+            if auto_vacuum_mode is not None and int(auto_vacuum_mode[0]) == 2:
+                cursor.execute("PRAGMA incremental_vacuum;")
             return deleted_count

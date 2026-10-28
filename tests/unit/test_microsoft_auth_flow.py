@@ -9,6 +9,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
+from tests.mocks.http_transport import MockHttpTransport
 from xbox_manager.core.exceptions import (
     AccessDeniedError,
     AccountRestrictedError,
@@ -27,7 +28,6 @@ from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
 from xbox_manager.infrastructure.microsoft.transport import (
     HttpResponseDTO,
-    MockHttpTransport,
 )
 
 PPFT_TOKEN = "PPFT!Token&Value"

@@ -7,32 +7,18 @@ Uses typing.Protocol and @runtime_checkable for dependency inversion.
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from xbox_manager.core.entities import (
-    Account,
-    AccountBalanceUpdateDTO,
-    AccountFilterDTO,
-    AccountListItemDTO,
-    SyncAccountError,
-    SyncBatch,
-)
+from xbox_manager.core.dto import AccountBalanceUpdateDTO, AccountFilterDTO, AccountListItemDTO
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.value_objects import AccountSortField, AuthState, BalanceSource, SyncStatus
 
 
 @runtime_checkable
-class AccountRepositoryProtocol(Protocol):
-    """Repository port for Account, SyncBatch, and SyncAccountError persistence."""
+class AccountReaderProtocol(Protocol):
+    def get_by_id(self, account_id: int) -> Account | None: ...
 
-    def get_by_id(self, account_id: int) -> Account | None:
-        """Fetch an account by primary ID."""
-        ...
+    def get_by_identifier(self, identifier: str) -> Account | None: ...
 
-    def get_by_identifier(self, identifier: str) -> Account | None:
-        """Fetch an account by normalized identifier (case-insensitive email)."""
-        ...
-
-    def list_all(self) -> list[Account]:
-        """Fetch all accounts ordered by ID."""
-        ...
+    def list_all(self) -> list[Account]: ...
 
     def count_accounts(self) -> int: ...
 
@@ -51,6 +37,15 @@ class AccountRepositoryProtocol(Protocol):
         sort_desc: bool = False,
     ) -> list[AccountListItemDTO]: ...
 
+    def search_and_filter(
+        self, filter_dto: AccountFilterDTO, offset: int = 0, limit: int = 1000
+    ) -> list[Account]: ...
+
+    def exists_by_identifier(self, identifier: str, exclude_id: int | None = None) -> bool: ...
+
+
+@runtime_checkable
+class AccountWriterProtocol(Protocol):
     def update_profile(
         self, account_id: int, display_name: str | None, note: str | None, tags: str | None
     ) -> bool: ...
@@ -65,46 +60,28 @@ class AccountRepositoryProtocol(Protocol):
 
     def create_bulk_ignore_duplicates(self, accounts: list[Account]) -> tuple[int, int]: ...
 
-    def exists_by_identifier(self, identifier: str, exclude_id: int | None = None) -> bool:
-        """Check whether an identifier is already assigned to an account."""
-        ...
+    def create(self, account: Account) -> Account: ...
 
-    def search_and_filter(
-        self,
-        filter_dto: AccountFilterDTO,
-        offset: int = 0,
-        limit: int = 1000,
-    ) -> list[Account]:
-        """Search account text fields and apply optional state and tag filters."""
-        ...
+    def create_bulk(self, accounts: list[Account]) -> int: ...
 
-    def create(self, account: Account) -> Account:
-        """Persist a new account. Raises AccountDuplicateError if identifier exists."""
-        ...
+    def update_password_blob(
+        self, account_id: int, encrypted_password_blob: bytes | None
+    ) -> None: ...
 
-    def create_bulk(self, accounts: list[Account]) -> int:
-        """Insert accounts in one transaction and return the inserted count."""
-        ...
+    def update(self, account: Account) -> Account: ...
 
-    def update_password_blob(self, account_id: int, encrypted_password_blob: bytes | None) -> None:
-        """Update only the encrypted password for an account."""
-        ...
+    def delete(self, account_id: int) -> bool: ...
 
-    def update(self, account: Account) -> Account:
-        """Update mutable details of an existing account."""
-        ...
+    def delete_by_identifier(self, identifier: str) -> bool: ...
 
-    def delete(self, account_id: int) -> bool:
-        """Delete an account by ID with cascading deletion of related errors."""
-        ...
+    def delete_bulk(self, account_ids: list[int]) -> int: ...
 
-    def delete_by_identifier(self, identifier: str) -> bool:
-        """Delete an account by identifier with cascading deletion of related errors."""
-        ...
 
-    def delete_bulk(self, account_ids: list[int]) -> int:
-        """Delete multiple accounts by IDs with cascading deletion of related errors."""
-        ...
+@runtime_checkable
+class AccountBalanceSyncProtocol(Protocol):
+    def update(self, account: Account) -> Account: ...
+
+    def update_many(self, accounts: list[Account]) -> None: ...
 
     def update_balance_and_status(
         self,
@@ -116,45 +93,48 @@ class AccountRepositoryProtocol(Protocol):
         status: SyncStatus,
         country: str | None = None,
         display_name: str | None = None,
-    ) -> None:
-        """Update balance and sync status for a single account."""
-        ...
+    ) -> None: ...
 
-    def batch_update_balances(self, updates: list[AccountBalanceUpdateDTO]) -> None:
-        """Batch update balance and sync status in a single transaction."""
-        ...
+    def batch_update_balances(self, updates: list[AccountBalanceUpdateDTO]) -> None: ...
 
-    def create_sync_batch(self, batch: SyncBatch) -> SyncBatch:
-        """Create a new sync batch record in RUNNING status."""
-        ...
 
-    def update_sync_batch(self, batch: SyncBatch) -> None:
-        """Update summary metrics and completion status of a sync batch."""
-        ...
+@runtime_checkable
+class BalanceCheckRepositoryProtocol(AccountReaderProtocol, AccountBalanceSyncProtocol, Protocol):
+    def create_sync_batch(self, batch: SyncBatch) -> SyncBatch: ...
 
-    def get_sync_batch(self, batch_id: int) -> SyncBatch | None:
-        """Fetch a sync batch by primary ID."""
-        ...
+    def update_sync_batch(self, batch: SyncBatch) -> None: ...
 
-    def list_sync_batches(self, limit: int = 50) -> list[SyncBatch]:
-        """Fetch recent sync batches ordered by started_at DESC."""
-        ...
+    def record_sync_errors_bulk(self, errors: list[SyncAccountError]) -> None: ...
 
-    def record_sync_error(self, error: SyncAccountError) -> None:
-        """Record an error occurred for an account during a sync batch."""
-        ...
 
-    def record_sync_errors_bulk(self, errors: list[SyncAccountError]) -> None:
-        """Batch record errors occurred during a sync batch."""
-        ...
+@runtime_checkable
+class SyncBatchRepositoryProtocol(Protocol):
+    def create_sync_batch(self, batch: SyncBatch) -> SyncBatch: ...
 
-    def get_recent_errors(self, batch_id: int) -> list[SyncAccountError]:
-        """Retrieve all account errors associated with a specific sync batch."""
-        ...
+    def update_sync_batch(self, batch: SyncBatch) -> None: ...
 
-    def prune_old_batches(self, days: int = 60) -> int:
-        """Delete sync batches older than specified days and cascade errors."""
-        ...
+    def get_sync_batch(self, batch_id: int) -> SyncBatch | None: ...
+
+    def list_sync_batches(self, limit: int = 50) -> list[SyncBatch]: ...
+
+    def record_sync_error(self, error: SyncAccountError) -> None: ...
+
+    def record_sync_errors_bulk(self, errors: list[SyncAccountError]) -> None: ...
+
+    def get_recent_errors(self, batch_id: int) -> list[SyncAccountError]: ...
+
+    def prune_old_batches(self, days: int = 60) -> int: ...
+
+
+@runtime_checkable
+class AccountRepositoryProtocol(
+    AccountReaderProtocol,
+    AccountWriterProtocol,
+    AccountBalanceSyncProtocol,
+    SyncBatchRepositoryProtocol,
+    Protocol,
+):
+    pass
 
 
 @runtime_checkable

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 3
+TARGET_SCHEMA_VERSION = 4
 
 
 def get_schema_version(conn: sqlite3.Connection) -> int:
@@ -72,7 +72,7 @@ def initialize_database(conn: sqlite3.Connection) -> None:
         try:
             cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
             cursor.executescript(ddl_script)
-            cursor.execute("PRAGMA user_version = 3;")
+            cursor.execute(f"PRAGMA user_version = {TARGET_SCHEMA_VERSION};")
             conn.commit()
         except sqlite3.Error as exc:
             with contextlib.suppress(sqlite3.Error):
@@ -130,4 +130,64 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 safe_details=str(exc),
             ) from exc
         finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 3:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys = OFF;")
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            cursor.execute(
+                """
+                CREATE TABLE sync_batches_v4 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    trigger_type TEXT NOT NULL,
+                    started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                    finished_at TEXT NULL,
+                    total_accounts INTEGER NOT NULL DEFAULT 0,
+                    success_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    cancelled_count INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NULL,
+                    status TEXT NOT NULL DEFAULT 'RUNNING',
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                    CONSTRAINT chk_batches_trigger_type CHECK (
+                        trigger_type IN (
+                            'MANUAL_ALL', 'MANUAL_SELECTED', 'MANUAL_SINGLE', 'RETRY_FAILED'
+                        )
+                    ),
+                    CONSTRAINT chk_batches_status CHECK (
+                        status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED', 'PARTIAL_SUCCESS')
+                    ),
+                    CONSTRAINT chk_batches_counts CHECK (
+                        total_accounts >= 0 AND success_count >= 0 AND failed_count >= 0
+                        AND cancelled_count >= 0
+                    )
+                );
+                """
+            )
+            cursor.execute(
+                """
+                INSERT INTO sync_batches_v4 (
+                    id, trigger_type, started_at, finished_at, total_accounts,
+                    success_count, failed_count, cancelled_count, duration_ms, status, created_at
+                )
+                SELECT id, trigger_type, started_at, finished_at, total_accounts,
+                       success_count, failed_count, cancelled_count, duration_ms, status, created_at
+                FROM sync_batches;
+                """
+            )
+            cursor.execute("DROP TABLE sync_batches;")
+            cursor.execute("ALTER TABLE sync_batches_v4 RENAME TO sync_batches;")
+            cursor.execute(f"PRAGMA user_version = {TARGET_SCHEMA_VERSION};")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 3 to version 4",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.execute("PRAGMA foreign_keys = ON;")
             cursor.close()

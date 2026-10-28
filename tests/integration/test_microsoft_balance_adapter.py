@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from tests.mocks.http_transport import MockHttpTransport
 from xbox_manager.core.entities import Account
 from xbox_manager.core.exceptions import (
     AccessDeniedError,
@@ -28,7 +29,7 @@ from xbox_manager.infrastructure.microsoft.balance_adapter import (
 from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
 from xbox_manager.infrastructure.microsoft.session import MicrosoftSessionData
-from xbox_manager.infrastructure.microsoft.transport import HttpResponseDTO, MockHttpTransport
+from xbox_manager.infrastructure.microsoft.transport import HttpResponseDTO
 from xbox_manager.infrastructure.security.dpapi_store import DevFallbackSecretStore
 
 LOGIN_URL = "https://login.live.com/oauth20_authorize.srf"

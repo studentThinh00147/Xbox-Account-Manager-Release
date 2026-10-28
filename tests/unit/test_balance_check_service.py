@@ -4,7 +4,8 @@ import asyncio
 
 import pytest
 
-from xbox_manager.core.entities import Account
+from xbox_manager.core.circuit_breaker import AccountCircuitBreaker
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccessDeniedError,
     AuthenticationError,
@@ -12,8 +13,13 @@ from xbox_manager.core.exceptions import (
     RateLimitedError,
     RecordNotFoundError,
 )
-from xbox_manager.core.value_objects import AuthState, BalanceSource, SyncStatus
-from xbox_manager.infrastructure.microsoft.circuit_breaker import AccountCircuitBreaker
+from xbox_manager.core.value_objects import (
+    AuthState,
+    BalanceSource,
+    BatchStatus,
+    SyncStatus,
+    TriggerType,
+)
 from xbox_manager.services.balance_check_service import BalanceCheckService
 
 
@@ -21,6 +27,10 @@ class MemoryRepository:
     def __init__(self, accounts: list[Account]) -> None:
         self.accounts = {account.id: account for account in accounts}
         self.updates: list[Account] = []
+        self.persisted_statuses: list[SyncStatus] = []
+        self.bulk_update_sizes: list[int] = []
+        self.batches: list[SyncBatch] = []
+        self.sync_errors: list[SyncAccountError] = []
 
     def get_by_id(self, account_id: int) -> Account | None:
         return self.accounts.get(account_id)
@@ -35,7 +45,24 @@ class MemoryRepository:
     def update(self, account: Account) -> Account:
         self.accounts[account.id] = account
         self.updates.append(account)
+        self.persisted_statuses.append(account.last_sync_status)
         return account
+
+    def update_many(self, accounts: list[Account]) -> None:
+        self.bulk_update_sizes.append(len(accounts))
+        for account in accounts:
+            self.update(account)
+
+    def create_sync_batch(self, batch: SyncBatch) -> SyncBatch:
+        batch.id = len(self.batches) + 1
+        self.batches.append(batch)
+        return batch
+
+    def update_sync_batch(self, batch: SyncBatch) -> None:
+        self.batches[batch.id - 1] = batch
+
+    def record_sync_errors_bulk(self, errors: list[SyncAccountError]) -> None:
+        self.sync_errors.extend(errors)
 
 
 class MockBalanceSource:
@@ -45,7 +72,6 @@ class MockBalanceSource:
         self.active = 0
         self.maximum_active = 0
         self.calls = 0
-        self.slow_semaphore: asyncio.Semaphore | None = None
 
     async def fetch_balance(
         self, account: Account
@@ -124,7 +150,6 @@ def test_check_accounts_deduplicates_ids_and_limits_fast_tasks() -> None:
 
     assert len(results) == len(accounts)
     assert source.maximum_active <= 2
-    assert source.slow_semaphore is not None
 
 
 def test_repeated_failures_open_account_circuit_breaker() -> None:
@@ -183,9 +208,6 @@ def test_single_check_hybrid_write_immediate() -> None:
     states_observed: list[SyncStatus] = []
 
     class StateTrackingSource:
-        def __init__(self) -> None:
-            self.slow_semaphore: asyncio.Semaphore | None = None
-
         async def fetch_balance(
             self, acc: Account
         ) -> tuple[float | None, str | None, BalanceSource]:
@@ -212,6 +234,10 @@ def test_bulk_check_buffers_and_flushes_remainder() -> None:
 
     assert len(results) == 5
     assert len(repository.updates) == 5
+    assert repository.persisted_statuses == [SyncStatus.SUCCESS] * 5
+    assert repository.batches[0].trigger_type == TriggerType.MANUAL_SELECTED
+    assert repository.batches[0].status == BatchStatus.COMPLETED
+    assert repository.batches[0].success_count == 5
     for account in accounts:
         assert repository.get_by_id(account.id).balance_amount == 10.0
 
@@ -222,7 +248,6 @@ def test_bulk_check_flushes_remainder_on_partial_failure() -> None:
 
     class AbortingSource:
         def __init__(self) -> None:
-            self.slow_semaphore: asyncio.Semaphore | None = None
             self.call_count = 0
 
         async def fetch_balance(
@@ -241,3 +266,47 @@ def test_bulk_check_flushes_remainder_on_partial_failure() -> None:
     assert repository.get_by_id(1).balance_amount == 99.0
     assert repository.get_by_id(2).balance_amount == 99.0
     assert repository.get_by_id(3).last_sync_status == SyncStatus.FAILED
+    assert repository.batches[0].status == BatchStatus.PARTIAL_SUCCESS
+    assert repository.batches[0].success_count == 2
+    assert repository.batches[0].failed_count == 1
+    assert len(repository.sync_errors) == 1
+    assert repository.sync_errors[0].account_id == 3
+
+
+def test_large_batch_uses_chunk_flush_without_persisting_syncing_state() -> None:
+    accounts = [make_account(index) for index in range(1, 7)]
+    repository = MemoryRepository(accounts)
+    source = MockBalanceSource((10.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    service = BalanceCheckService(repository, source, chunk_size=2)
+
+    results = asyncio.run(service.check_accounts([account.id for account in accounts]))
+
+    assert len(results) == 6
+    assert len(repository.updates) == 6
+    assert all(account.last_sync_status == SyncStatus.SUCCESS for account in repository.updates)
+    assert repository.batches[0].total_accounts == 6
+    assert repository.bulk_update_sizes == [2, 2, 2]
+
+
+def test_large_batch_flushes_after_timeout() -> None:
+    accounts = [make_account(index) for index in range(1, 7)]
+    repository = MemoryRepository(accounts)
+
+    class SlowBalanceSource:
+        async def fetch_balance(self, _: Account) -> tuple[float | None, str | None, BalanceSource]:
+            await asyncio.sleep(0.03)
+            return 2.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
+
+    service = BalanceCheckService(
+        repository,
+        SlowBalanceSource(),
+        fast_concurrency=1,
+        chunk_size=50,
+        flush_interval_seconds=0.01,
+    )
+
+    results = asyncio.run(service.check_accounts([account.id for account in accounts]))
+
+    assert len(results) == 6
+    assert len(repository.updates) == 6
+    assert sum(repository.bulk_update_sizes) == 6

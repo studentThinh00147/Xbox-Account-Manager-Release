@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import DatabaseCorruptedError
+from xbox_manager.core.value_objects import BatchStatus, TriggerType
 from xbox_manager.infrastructure.db.connection import configure_connection, create_connection
 from xbox_manager.infrastructure.db.migrations import (
     TARGET_SCHEMA_VERSION,
@@ -14,6 +16,7 @@ from xbox_manager.infrastructure.db.migrations import (
     load_schema_ddl,
     set_schema_version,
 )
+from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
 
 PASSWORD_COLUMN = "encrypted_password_blob"
 
@@ -71,8 +74,8 @@ class TestSqliteMigrations:
         cursor.close()
         conn.close()
 
-    def test_target_schema_version_is_three(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 3
+    def test_target_schema_version_is_four(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 4
 
     def test_fresh_schema_contains_nullable_password_column(self) -> None:
         conn = sqlite3.connect(":memory:")
@@ -115,6 +118,35 @@ class TestSqliteMigrations:
         assert "higher than supported target" in str(exc_info.value)
         conn.close()
 
+    def test_version_three_upgrade_preserves_sync_error_foreign_keys(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        configure_connection(conn)
+        initialize_database(conn)
+        repository = SqliteAccountRepository(conn)
+        account = repository.create(Account(identifier="migration@example.com"))
+        batch = repository.create_sync_batch(
+            SyncBatch(trigger_type=TriggerType.MANUAL_SINGLE, total_accounts=1)
+        )
+        repository.record_sync_error(
+            SyncAccountError(
+                batch_id=batch.id,
+                account_id=account.id,
+                error_code="AuthenticationError",
+                error_message="AuthenticationError",
+            )
+        )
+        set_schema_version(conn, 3)
+
+        initialize_database(conn)
+        batch.status = BatchStatus.PARTIAL_SUCCESS
+        repository.update_sync_batch(batch)
+
+        assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
+        assert repository.get_sync_batch(batch.id).status == BatchStatus.PARTIAL_SUCCESS
+        assert len(repository.get_recent_errors(batch.id)) == 1
+        assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+        conn.close()
+
 
 @pytest.mark.integration
 class TestVersionOneToVersionTwoMigration:
@@ -131,7 +163,7 @@ class TestVersionOneToVersionTwoMigration:
 
         initialize_database(conn)
 
-        assert get_schema_version(conn) == 3
+        assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
         assert PASSWORD_COLUMN in _account_columns(conn)
 
         cursor = conn.cursor()
@@ -161,7 +193,7 @@ class TestVersionOneToVersionTwoMigration:
 
         reopened = create_connection(db_path)
         try:
-            assert get_schema_version(reopened) == 3
+            assert get_schema_version(reopened) == TARGET_SCHEMA_VERSION
             assert PASSWORD_COLUMN in _account_columns(reopened)
             row = reopened.execute(
                 "SELECT identifier FROM accounts WHERE identifier = ?;",
@@ -211,7 +243,7 @@ class TestVersionOneToVersionTwoMigration:
 
         initialize_database(conn)
 
-        assert get_schema_version(conn) == 3
+        assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
         assert PASSWORD_COLUMN in _account_columns(conn)
         row = conn.execute(
             f"SELECT display_name, {PASSWORD_COLUMN} FROM accounts WHERE identifier = ?;",
@@ -228,7 +260,7 @@ class TestVersionOneToVersionTwoMigration:
 
         initialize_database(conn)
 
-        assert get_schema_version(conn) == 3
+        assert get_schema_version(conn) == TARGET_SCHEMA_VERSION
         assert PASSWORD_COLUMN in _account_columns(conn)
         count = conn.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
         assert count == 0

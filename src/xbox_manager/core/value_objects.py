@@ -51,8 +51,10 @@ class BatchStatus(StrEnum):
 
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
+    SUCCESS = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+    PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
 
 
 class BalanceSource(StrEnum):

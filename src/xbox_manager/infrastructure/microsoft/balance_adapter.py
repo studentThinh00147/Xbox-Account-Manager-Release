@@ -54,6 +54,7 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
         jitter: JitterPolicy | None = None,
         harvester: SessionHarvesterProtocol | None = None,
         cooldown_tracker: HostCooldownTracker | None = None,
+        slow_concurrency: int = 3,
     ) -> None:
         self.secret_store = secret_store
         self.transport = transport
@@ -61,7 +62,7 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
         self.cooldown_tracker = cooldown_tracker or HostCooldownTracker()
         self.auth_flow = MicrosoftAuthFlow(transport, self.jitter, self.cooldown_tracker)
         self.harvester = harvester
-        self.slow_semaphore: asyncio.Semaphore | None = None
+        self._slow_semaphore = asyncio.Semaphore(max(1, slow_concurrency))
         self.flow_audit: FlowAudit = FlowAudit()
 
     def _load_session(self, account: Account) -> MicrosoftSessionData:
@@ -236,11 +237,8 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
             password = self.secret_store.decrypt(account.encrypted_password_blob).decode("utf-8")
         except (ValueError, UnicodeDecodeError) as error:
             raise AuthenticationError("Không thể giải mã thông tin đăng nhập Microsoft.") from error
-        if self.slow_semaphore is None:
+        async with self._slow_semaphore:
             await self._perform_full_login(account, session, password)
-        else:
-            async with self.slow_semaphore:
-                await self._perform_full_login(account, session, password)
         await self.jitter.apply_jitter(JitterStage.NAVIGATION)
         await self._acquire_token(session)
         self._apply_profile_from_jwt(account, session)
@@ -315,4 +313,8 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
         return amount, currency, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
 
     async def close(self) -> None:
-        await self.transport.close()
+        try:
+            await self.transport.close()
+        finally:
+            if self.harvester is not None:
+                await self.harvester.close()

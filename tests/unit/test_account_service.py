@@ -265,6 +265,10 @@ class InMemoryAccountRepository:
         self._accounts[account.id] = replace(account)
         return replace(account)
 
+    def update_many(self, accounts: list[Account]) -> None:
+        for account in accounts:
+            self.update(account)
+
     def update_profile(
         self,
         account_id: int,

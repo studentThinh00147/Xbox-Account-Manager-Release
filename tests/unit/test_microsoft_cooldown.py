@@ -5,8 +5,8 @@ from email.utils import format_datetime
 
 import pytest
 
+from xbox_manager.core.circuit_breaker import AccountCircuitBreaker
 from xbox_manager.core.exceptions import AccessDeniedError, RateLimitedError
-from xbox_manager.infrastructure.microsoft.circuit_breaker import AccountCircuitBreaker
 from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker, parse_retry_after
 
 

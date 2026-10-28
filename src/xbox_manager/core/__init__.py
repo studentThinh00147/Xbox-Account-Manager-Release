@@ -1,15 +1,15 @@
 """Core Domain Layer package."""
 
-from xbox_manager.core.entities import (
-    Account,
+from xbox_manager.core.dto import (
     AccountBalanceUpdateDTO,
     AccountBatchItemDTO,
     AccountCreateDTO,
     AccountFilterDTO,
+    AccountListItemDTO,
+    AccountPageDTO,
     AccountUpdateDTO,
-    SyncAccountError,
-    SyncBatch,
 )
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccountDuplicateError,
     AccountLimitExceededError,
@@ -36,9 +36,13 @@ from xbox_manager.core.exceptions import (
     ValidationError,
 )
 from xbox_manager.core.protocols import (
+    AccountBalanceSyncProtocol,
+    AccountReaderProtocol,
     AccountRepositoryProtocol,
+    AccountWriterProtocol,
     BalanceSourceProtocol,
     SecretStoreProtocol,
+    SyncBatchRepositoryProtocol,
 )
 from xbox_manager.core.value_objects import (
     AuthState,
@@ -52,15 +56,20 @@ from xbox_manager.core.value_objects import (
 
 __all__ = [
     "Account",
+    "AccountBalanceSyncProtocol",
     "AccountBalanceUpdateDTO",
     "AccountBatchItemDTO",
     "AccountCreateDTO",
     "AccountDuplicateError",
     "AccountFilterDTO",
     "AccountLimitExceededError",
+    "AccountListItemDTO",
+    "AccountPageDTO",
+    "AccountReaderProtocol",
     "AccountRepositoryProtocol",
     "AccountRestrictedError",
     "AccountUpdateDTO",
+    "AccountWriterProtocol",
     "AppError",
     "AuthState",
     "AuthenticationError",
@@ -85,6 +94,7 @@ __all__ = [
     "StepUpRequiredError",
     "SyncAccountError",
     "SyncBatch",
+    "SyncBatchRepositoryProtocol",
     "SyncStatus",
     "TokenExpiredError",
     "TriggerType",

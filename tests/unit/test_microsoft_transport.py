@@ -7,13 +7,13 @@ from typing import Any, cast
 import pytest
 from curl_cffi.requests import AsyncSession
 
+from tests.mocks.http_transport import MockHttpTransport
 from xbox_manager.infrastructure.microsoft.transport import (
     DEFAULT_CHROME_USER_AGENT,
     CaseInsensitiveDict,
     CurlCffiTransport,
     HttpResponseDTO,
     HttpTransportProtocol,
-    MockHttpTransport,
 )
 
 
