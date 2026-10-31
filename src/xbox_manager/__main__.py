@@ -2,11 +2,17 @@
 
 import sys
 
+from PySide6.QtWidgets import QApplication
+
+from xbox_manager.ui.views.account_window import AccountWindow
+
 
 def main() -> int:
-    """Run the application entry point."""
-    print("Xbox Account Manager v0.1.0")
-    return 0
+    """Run the desktop application."""
+    app = QApplication(sys.argv)
+    window = AccountWindow()
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":
