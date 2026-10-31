@@ -1,5 +1,6 @@
 """HTTP transport abstractions and curl-cffi production implementation."""
 
+import asyncio
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, Self, cast, runtime_checkable
@@ -91,7 +92,22 @@ class CurlCffiTransport:
     ) -> None:
         self.impersonate = impersonate
         self.default_user_agent = default_user_agent
-        self._session: AsyncSession[Any] = AsyncSession(impersonate=impersonate)
+        self._session: AsyncSession[Any] | None = None
+        self._session_loop: asyncio.AbstractEventLoop | None = None
+
+    def _session_for_running_loop(self) -> AsyncSession[Any]:
+        loop = asyncio.get_running_loop()
+        if self._session is None:
+            self._session = AsyncSession(impersonate=self.impersonate)
+            self._session_loop = loop
+            return self._session
+        if self._session_loop is None:
+            self._session_loop = loop
+            return self._session
+        if self._session_loop is not loop or self._session_loop.is_closed():
+            self._session = AsyncSession(impersonate=self.impersonate)
+            self._session_loop = loop
+        return self._session
 
     async def request(
         self,
@@ -106,7 +122,7 @@ class CurlCffiTransport:
         merged_headers = dict(headers or {})
         if not any(k.lower() == "user-agent" for k in merged_headers):
             merged_headers["User-Agent"] = self.default_user_agent
-        response = await self._session.request(
+        response = await self._session_for_running_loop().request(
             cast(
                 Literal[
                     "GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "TRACE", "PATCH", "QUERY"
@@ -129,4 +145,12 @@ class CurlCffiTransport:
         )
 
     async def close(self) -> None:
-        await self._session.close()
+        session = self._session
+        self._session = None
+        self._session_loop = None
+        if session is None:
+            return
+        try:
+            await session.close()
+        except RuntimeError:
+            return

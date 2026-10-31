@@ -291,14 +291,19 @@ class AccountService:
     def import_credentials_bulk(self, lines: list[str]) -> tuple[int, int, list[str]]:
         accounts_to_create: list[Account] = []
         error_lines: list[str] = []
+        first_non_empty = True
         for index, line in enumerate(lines, start=1):
             if not line.strip():
                 continue
-            parsed_line = self._credential_line_parser.parse(line)
+            if first_non_empty and self._credential_line_parser.is_header(line):
+                first_non_empty = False
+                continue
+            first_non_empty = False
+            parsed_line = self._credential_line_parser.parse_extended(line)
             if parsed_line is None:
                 error_lines.append(f"Row {index}: Missing delimiter")
                 continue
-            identifier, password = parsed_line
+            identifier = parsed_line.identifier
             try:
                 if (
                     not identifier
@@ -306,16 +311,25 @@ class AccountService:
                     or "@" not in identifier
                 ):
                     raise InvalidIdentifierError("Account identifier is empty or invalid.")
-                encrypted_password_blob = self._encrypt_password(password)
+                encrypted_password_blob = self._encrypt_password(parsed_line.password)
             except ValidationError as exc:
                 error_lines.append(f"Row {index}: {exc.message}")
                 continue
+            balance_amount = (
+                float(parsed_line.balance_amount)
+                if parsed_line.balance_amount is not None
+                else None
+            )
             accounts_to_create.append(
                 Account(
                     identifier=identifier,
+                    display_name=parsed_line.display_name,
+                    country=parsed_line.country,
                     encrypted_password_blob=encrypted_password_blob,
+                    balance_amount=balance_amount,
+                    balance_currency="USD" if balance_amount is not None else None,
                     auth_state=AuthState.NOT_AUTHENTICATED,
-                    last_sync_status=SyncStatus.IDLE,
+                    last_sync_status=self._normalize_sync_status(parsed_line.status),
                 )
             )
         if self._repo.count_accounts() + len(accounts_to_create) > MAX_ACCOUNT_LIMIT:
@@ -332,6 +346,15 @@ class AccountService:
         updated_account = self.get_account(account_id)
         self._logger.info("Cleared credentials for account %s", mask_email(account.identifier))
         return updated_account
+
+    @staticmethod
+    def _normalize_sync_status(value: str | None) -> SyncStatus:
+        if value is None:
+            return SyncStatus.IDLE
+        try:
+            return SyncStatus(value.strip().upper())
+        except ValueError:
+            return SyncStatus.IDLE
 
     def _encrypt_password(self, password: str) -> bytes:
         if not password.strip() or len(password) > MAX_PASSWORD_LENGTH:

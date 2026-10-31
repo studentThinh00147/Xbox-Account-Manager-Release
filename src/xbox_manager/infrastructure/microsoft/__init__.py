@@ -8,7 +8,10 @@ from xbox_manager.infrastructure.microsoft.cooldown import (
     HostCooldownTracker,
     parse_retry_after,
 )
-from xbox_manager.infrastructure.microsoft.harvester import PatchrightSessionHarvester
+from xbox_manager.infrastructure.microsoft.harvester import (
+    PatchrightSessionHarvester,
+    configure_browser_environment,
+)
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage, apply_jitter
 from xbox_manager.infrastructure.microsoft.parser import (
     BalancedBraceParser,
@@ -55,6 +58,7 @@ __all__ = [
     "MicrosoftUrlClassifier",
     "PatchrightSessionHarvester",
     "apply_jitter",
+    "configure_browser_environment",
     "extract_fmhf_params",
     "extract_ppft_and_url_post",
     "extract_profile_from_jwt",

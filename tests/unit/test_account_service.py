@@ -1524,6 +1524,46 @@ class TestAccountPasswordUseCases:
         assert len(errors) == 1
         assert "Row 3" in errors[0]
 
+    def test_import_credentials_bulk_skips_header_and_parses_csv(
+        self, service: AccountService
+    ) -> None:
+        lines = [
+            "Email,Password,Tên hiển thị,Quốc gia,Số dư,Trạng thái",
+            "csv.one@outlook.com,PassOne!123,Display One,US,15.50,Fresh",
+            "csv.two@outlook.com,PassTwo!456,Display Two,VN,0.00,Stale",
+        ]
+        inserted, dupes, errors = service.import_credentials_bulk(lines)
+        assert inserted == 2
+        assert dupes == 0
+        assert errors == []
+        assert service.get_password_by_identifier("csv.one@outlook.com") == "PassOne!123"
+        assert service.get_password_by_identifier("csv.two@outlook.com") == "PassTwo!456"
+
+    def test_import_credentials_bulk_restores_exported_fields(
+        self, service: AccountService
+    ) -> None:
+        lines = [
+            "Email,Password,Tên hiển thị,Quốc gia,Số dư,Trạng thái",
+            "restored@outlook.com,PassRestore!1,Restored Player,US,25.75,SUCCESS",
+            "fallback@outlook.com,PassFallback!1,Fallback Player,VN,,Fresh",
+        ]
+
+        inserted, duplicates, errors = service.import_credentials_bulk(lines)
+
+        assert (inserted, duplicates, errors) == (2, 0, [])
+        restored = service.get_by_identifier("restored@outlook.com")
+        assert restored is not None
+        assert restored.display_name == "Restored Player"
+        assert restored.country == "US"
+        assert restored.balance_amount == 25.75
+        assert restored.balance_currency == "USD"
+        assert restored.last_sync_status == SyncStatus.SUCCESS
+        fallback = service.get_by_identifier("fallback@outlook.com")
+        assert fallback is not None
+        assert fallback.balance_amount is None
+        assert fallback.balance_currency is None
+        assert fallback.last_sync_status == SyncStatus.IDLE
+
     def test_list_distinct_countries_returns_counts_per_country(
         self,
         service: AccountService,

@@ -14,12 +14,14 @@ class AccountViewModel(QObject):
     total_changed = Signal(int)
     page_changed = Signal(int, int)
     error_occurred = Signal(str)
+    selection_changed = Signal(object)
 
     def __init__(self, service: AccountService | None = None) -> None:
         super().__init__()
         self.model = AccountTableModel()
+        self.model.selection_changed.connect(self.selection_changed.emit)
         self._service = service
-        self._display_name = ""
+        self._search_query = ""
         self._country = ""
         self._page = 1
         self._page_size = 20
@@ -39,12 +41,31 @@ class AccountViewModel(QObject):
     def total(self) -> int:
         return self._total
 
+    @property
+    def current_filter(self) -> AccountFilterDTO:
+        return AccountFilterDTO(
+            search_query=self._search_query or None,
+            country=self._country or None,
+        )
+
+    @property
+    def sort_field(self) -> AccountSortField:
+        return self._sort_field
+
+    @property
+    def sort_desc(self) -> bool:
+        return self._sort_desc
+
+    @property
+    def selected_account_ids(self) -> set[int]:
+        return self.model.selected_account_ids
+
     def load_countries(self) -> list[tuple[str, int]]:
         return [] if self._service is None else self._service.list_distinct_countries()
 
     @Slot(str, str)
-    def set_filters(self, display_name: str, country: str) -> None:
-        self._display_name = display_name.strip()
+    def set_filters(self, search_query: str, country: str) -> None:
+        self._search_query = search_query.strip()
         self._country = country.strip()
         self._page = 1
         self.refresh()
@@ -58,7 +79,7 @@ class AccountViewModel(QObject):
             self.page_changed.emit(1, 1)
             return
         filter_dto = AccountFilterDTO(
-            display_name=self._display_name or None,
+            search_query=self._search_query or None,
             country=self._country or None,
         )
         page = self._service.search_accounts_page(
@@ -69,6 +90,10 @@ class AccountViewModel(QObject):
             sort_desc=self._sort_desc,
         )
         self._apply_page(page)
+
+    @Slot()
+    def refresh_current_page(self) -> None:
+        self.refresh()
 
     @Slot()
     def next_page(self) -> None:
@@ -93,12 +118,20 @@ class AccountViewModel(QObject):
         self._page = 1
         self.refresh()
 
+    def set_selected(self, account_ids: set[int]) -> None:
+        self.selection_changed.emit(set(account_ids))
+
     @property
     def page_count(self) -> int:
         return max(1, (self._total + self._page_size - 1) // self._page_size)
 
     def _apply_page(self, page: AccountPageDTO[AccountListItemDTO]) -> None:
-        self.model.set_items(page.items)
         self._total = page.total
+        clamped_page = min(max(1, self._page), self.page_count)
+        if clamped_page != self._page:
+            self._page = clamped_page
+            self.refresh()
+            return
+        self.model.set_items(page.items)
         self.total_changed.emit(page.total)
         self.page_changed.emit(self._page, self.page_count)

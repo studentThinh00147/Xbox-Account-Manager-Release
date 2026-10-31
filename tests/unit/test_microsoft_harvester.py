@@ -1,6 +1,7 @@
 """Unit tests for the Patchright Microsoft session harvester using mocked browser objects."""
 
 import asyncio
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -473,6 +474,96 @@ class TestHarvestBrowserAvailability:
         message = str(error.value)
         assert "Thiếu Chromium" in message
         assert "patchright install chromium" in message
+
+    def test_missing_chromium_in_frozen_mode_raises_friendly_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harvester, playwright, _browser, _context, _page = _build_harvester(
+            monkeypatch,
+            visible_fragments={PASSWORD_SELECTOR, "#kmsiTitle"},
+        )
+        playwright.chromium.launch_error = Exception(
+            "Executable doesn't exist at C:\\app\\_internal\\browsers\\chrome.exe"
+        )
+        monkeypatch.setattr(harvester_module.sys, "frozen", True, raising=False)
+
+        with pytest.raises(BalanceApiUnavailableError) as error:
+            asyncio.run(harvester.harvest_session("gamer@outlook.com", "Secret!234"))
+
+        message = str(error.value)
+        assert "Thành phần trình duyệt kiểm tra số dư bị thiếu hoặc hư hỏng" in message
+
+
+@pytest.mark.unit
+class TestConfigureBrowserEnvironment:
+    """Verify runtime browser and node executable path resolution."""
+
+    def test_frozen_mode_discovers_bundled_node_and_browsers(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        app_dir = tmp_path / "frozen_app"
+        app_dir.mkdir(parents=True)
+        fake_exe = app_dir / "XboxAccountManager.exe"
+        fake_exe.touch()
+
+        internal_driver = app_dir / "_internal" / "patchright" / "driver"
+        internal_driver.mkdir(parents=True)
+        fake_node = internal_driver / "node.exe"
+        fake_node.touch()
+
+        local_browsers = internal_driver / "package" / ".local-browsers"
+        local_browsers.mkdir(parents=True)
+
+        monkeypatch.setattr(harvester_module.sys, "frozen", True, raising=False)
+        monkeypatch.setattr(harvester_module.sys, "executable", str(fake_exe))
+        monkeypatch.delenv("PLAYWRIGHT_NODEJS_PATH", raising=False)
+        monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+
+        harvester_module.configure_browser_environment()
+
+        import os
+
+        assert os.environ["PLAYWRIGHT_NODEJS_PATH"] == str(fake_node)
+        assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == str(local_browsers)
+
+    def test_frozen_mode_prioritizes_sibling_browsers_folder(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        app_dir = tmp_path / "frozen_app_sibling"
+        app_dir.mkdir(parents=True)
+        fake_exe = app_dir / "XboxAccountManager.exe"
+        fake_exe.touch()
+
+        sibling_browsers = app_dir / "browsers"
+        sibling_browsers.mkdir(parents=True)
+
+        monkeypatch.setattr(harvester_module.sys, "frozen", True, raising=False)
+        monkeypatch.setattr(harvester_module.sys, "executable", str(fake_exe))
+        monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+
+        harvester_module.configure_browser_environment()
+
+        import os
+
+        assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == str(sibling_browsers)
+
+    def test_frozen_mode_defaults_to_zero_when_no_directories_exist(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        app_dir = tmp_path / "empty_app"
+        app_dir.mkdir(parents=True)
+        fake_exe = app_dir / "XboxAccountManager.exe"
+        fake_exe.touch()
+
+        monkeypatch.setattr(harvester_module.sys, "frozen", True, raising=False)
+        monkeypatch.setattr(harvester_module.sys, "executable", str(fake_exe))
+        monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+
+        harvester_module.configure_browser_environment()
+
+        import os
+
+        assert os.environ["PLAYWRIGHT_BROWSERS_PATH"] == "0"
 
 
 @pytest.mark.unit

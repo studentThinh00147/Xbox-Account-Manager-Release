@@ -1,0 +1,125 @@
+"""Unit tests for the credential line parser."""
+
+from decimal import Decimal
+
+import pytest
+
+from xbox_manager.services.credential_line_parser import (
+    CredentialLineParser,
+    ParsedCredentialLine,
+)
+
+
+@pytest.mark.unit
+class TestCredentialLineParser:
+    """Verify delimiter handling, CSV compatibility, and header detection."""
+
+    def test_parse_empty_and_whitespace(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("") is None
+        assert parser.parse("   ") is None
+        assert parser.parse("\t\n") is None
+
+    def test_parse_missing_delimiter(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("invalid_no_delimiter_line") is None
+
+    def test_parse_traditional_combos(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("user@example.com:pass123") == ("user@example.com", "pass123")
+        assert parser.parse("user@example.com,pass123") == ("user@example.com", "pass123")
+        assert parser.parse("user@example.com\tpass123") == ("user@example.com", "pass123")
+        assert parser.parse("user@example.com;pass123") == ("user@example.com", "pass123")
+
+    def test_parse_combos_with_quotes(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse(' "quoted@example.com" , "secret_pass" ') == (
+            "quoted@example.com",
+            "secret_pass",
+        )
+        assert parser.parse('"quoted@example.com":"secret_pass"') == (
+            "quoted@example.com",
+            "secret_pass",
+        )
+
+    def test_parse_exported_csv_format(self) -> None:
+        parser = CredentialLineParser()
+        row = "user@example.com,Pass123!45,Display Name,US,100.5,Fresh"
+        assert parser.parse(row) == ("user@example.com", "Pass123!45")
+
+    def test_parse_exported_csv_quoted_with_commas_in_password(self) -> None:
+        parser = CredentialLineParser()
+        row = '"user@example.com","pass,word!123","Tên, hiển thị","US","10.0","Fresh"'
+        assert parser.parse(row) == ("user@example.com", "pass,word!123")
+
+    def test_parse_exported_csv_empty_password(self) -> None:
+        parser = CredentialLineParser()
+        row = "user@example.com,,Display Name,US,,Fresh"
+        assert parser.parse(row) == ("user@example.com", "")
+
+    def test_parse_combo_password_with_colons_or_commas(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("user@example.com:pass:word:123") == (
+            "user@example.com",
+            "pass:word:123",
+        )
+        assert parser.parse("user@example.com:pass,word") == (
+            "user@example.com",
+            "pass,word",
+        )
+
+    def test_parse_extended_exported_csv_returns_all_columns(self) -> None:
+        parser = CredentialLineParser()
+        parsed = parser.parse_extended("User@Example.com,Pass123!,Player One,US,100.5,SUCCESS")
+        assert parsed == ParsedCredentialLine(
+            identifier="user@example.com",
+            password="Pass123!",
+            display_name="Player One",
+            country="US",
+            balance_amount=Decimal("100.5"),
+            status="SUCCESS",
+        )
+
+    def test_parse_extended_combo_line_leaves_optional_fields_empty(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse_extended("user@example.com:Pass123") == ParsedCredentialLine(
+            identifier="user@example.com",
+            password="Pass123",
+        )
+        assert parser.parse_extended("") is None
+
+    def test_parse_extended_ignores_invalid_balance(self) -> None:
+        parser = CredentialLineParser()
+        parsed = parser.parse_extended("user@example.com,Pass123,Display,US,not-a-number,IDLE")
+        assert parsed is not None
+        assert parsed.balance_amount is None
+        assert parsed.status == "IDLE"
+
+    def test_parse_line_returns_mapping_with_extended_columns(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse_line("user@example.com,Pass123,Display,VN,12.25,Fresh") == {
+            "identifier": "user@example.com",
+            "password": "Pass123",
+            "display_name": "Display",
+            "country": "VN",
+            "balance_amount": Decimal("12.25"),
+            "status": "Fresh",
+        }
+        assert parser.parse_line("invalid-line") is None
+        assert parser.parse_account("user@example.com:Pass123") == ParsedCredentialLine(
+            identifier="user@example.com",
+            password="Pass123",
+        )
+
+    def test_is_header_detection(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.is_header("Email,Password,Tên hiển thị,Quốc gia,Số dư,Trạng thái") is True
+        assert parser.is_header("email,password") is True
+        assert parser.is_header("Email:Password") is True
+        assert parser.is_header("identifier,password,display_name") is True
+        assert parser.is_header("username:password") is True
+        assert parser.is_header("account:pass") is True
+        assert parser.is_header('"Email","Password"') is True
+        assert parser.is_header("real.user@outlook.com:Pass123") is False
+        assert parser.is_header("email@example.com:pass") is False
+        assert parser.is_header("username@example.com:pass") is False

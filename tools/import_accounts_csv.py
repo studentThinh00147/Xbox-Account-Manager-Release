@@ -17,32 +17,17 @@ from xbox_manager.infrastructure.security.dpapi_store import (
     get_default_secret_store,
 )
 from xbox_manager.services.account_service import AccountService
+from xbox_manager.services.credential_line_parser import CredentialLineParser
+
+_line_parser = CredentialLineParser()
 
 
 def parse_line(line: str) -> tuple[str, str] | None:
-    stripped = line.strip()
-    if not stripped:
-        return None
-    delimiters = [(stripped.find(delimiter), delimiter) for delimiter in (":", ",", "\t", ";")]
-    valid_delimiters = [(idx, delimiter) for idx, delimiter in delimiters if idx >= 0]
-    if not valid_delimiters:
-        return None
-    delimiter_index, delimiter = min(valid_delimiters)
-    identifier = stripped[:delimiter_index].strip().strip('"').strip("'")
-    password = stripped[delimiter_index + len(delimiter) :].strip().strip('"').strip("'")
-    if not identifier:
-        return None
-    return identifier, password
+    return _line_parser.parse(line)
 
 
 def is_header_line(line: str) -> bool:
-    lowered = line.strip().lower()
-    return (
-        lowered.startswith("email")
-        or lowered.startswith("identifier")
-        or lowered.startswith("username")
-        or lowered.startswith("account")
-    )
+    return _line_parser.is_header(line)
 
 
 def load_accounts_from_file(file_path: Path) -> list[AccountBatchItemDTO]:

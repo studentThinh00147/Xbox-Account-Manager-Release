@@ -2,6 +2,9 @@
 
 import asyncio
 import logging
+import os
+import sys
+from pathlib import Path
 from typing import Any
 
 from patchright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
@@ -32,6 +35,51 @@ LOGIN_START_URL = (
 logger = logging.getLogger("xbox_manager.harvester")
 
 
+def configure_browser_environment() -> None:
+    if getattr(sys, "frozen", False):
+        executable_dir = Path(sys.executable).parent
+        if "PLAYWRIGHT_NODEJS_PATH" not in os.environ:
+            node_candidates = [
+                executable_dir / "_internal" / "patchright" / "driver" / "node.exe",
+                executable_dir / "patchright" / "driver" / "node.exe",
+                executable_dir / "_internal" / "patchright" / "driver" / "node",
+                executable_dir / "patchright" / "driver" / "node",
+            ]
+            for candidate in node_candidates:
+                if candidate.is_file():
+                    os.environ["PLAYWRIGHT_NODEJS_PATH"] = str(candidate)
+                    break
+
+        if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+            pkg_internal = (
+                executable_dir
+                / "_internal"
+                / "patchright"
+                / "driver"
+                / "package"
+                / ".local-browsers"
+            )
+            browser_candidates = [
+                executable_dir / "browsers",
+                pkg_internal,
+                executable_dir / "patchright" / "driver" / "package" / ".local-browsers",
+                executable_dir / "_internal" / "browsers",
+            ]
+            resolved = False
+            for candidate in browser_candidates:
+                if candidate.is_dir():
+                    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(candidate)
+                    resolved = True
+                    break
+            if not resolved:
+                os.environ["PLAYWRIGHT_BROWSERS_PATH"] = "0"
+    else:
+        if "PLAYWRIGHT_BROWSERS_PATH" not in os.environ:
+            local_browsers = Path.cwd() / "browsers"
+            if local_browsers.is_dir():
+                os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(local_browsers)
+
+
 class PatchrightSessionHarvester(SessionHarvesterProtocol):
     def __init__(
         self,
@@ -54,6 +102,7 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
 
     async def _ensure_browser(self) -> Browser:
         async with self._lock:
+            configure_browser_environment()
             if self._playwright is None:
                 self._playwright = await async_playwright().start()
             if self._browser is None:
@@ -75,6 +124,11 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                         or "no such file or directory" in message
                         or "enoent" in message
                     ):
+                        if getattr(sys, "frozen", False):
+                            raise BalanceApiUnavailableError(
+                                "Thành phần trình duyệt kiểm tra số dư bị thiếu hoặc hư hỏng. "
+                                "Vui lòng tải lại bản cài đặt đầy đủ."
+                            ) from error
                         raise BalanceApiUnavailableError(
                             "Thiếu Chromium của Patchright. Hãy chạy 'patchright install chromium'."
                         ) from error
@@ -85,6 +139,9 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
         context_options: dict[str, Any] = {
             "user_agent": DEFAULT_CHROME_USER_AGENT,
             "viewport": {"width": 1280, "height": 720},
+            "device_scale_factor": 1,
+            "is_mobile": False,
+            "has_touch": False,
         }
         if self._locale is not None:
             context_options["locale"] = self._locale

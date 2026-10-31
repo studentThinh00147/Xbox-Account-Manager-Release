@@ -35,7 +35,7 @@ class BalanceCheckService:
     def __init__(
         self,
         repository: BalanceCheckRepositoryProtocol,
-        balance_source: ClosableBalanceSourceProtocol,
+        balance_source: BalanceSourceProtocol,
         fast_concurrency: int = 10,
         circuit_breaker: AccountCircuitBreaker | None = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
@@ -49,7 +49,9 @@ class BalanceCheckService:
         self._flush_interval_seconds = max(0.01, flush_interval_seconds)
 
     async def close(self) -> None:
-        await self._balance_source.close()
+        close_method = getattr(self._balance_source, "close", None)
+        if close_method is not None:
+            await close_method()
 
     async def __aenter__(self) -> Self:
         return self

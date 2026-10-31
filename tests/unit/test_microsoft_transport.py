@@ -167,6 +167,37 @@ class TestCurlCffiTransport:
         finally:
             asyncio.run(transport.close())
 
+    def test_close_is_safe_without_an_active_session(self) -> None:
+        transport = CurlCffiTransport()
+
+        asyncio.run(transport.close())
+        asyncio.run(transport.close())
+
+        assert transport._session is None
+
+    def test_rebinds_session_after_the_event_loop_changes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        created: list[_FakeAsyncSession] = []
+
+        def build_session(*_args: Any, **_kwargs: Any) -> _FakeAsyncSession:
+            session = _FakeAsyncSession(_FakeCurlResponse(status_code=200))
+            created.append(session)
+            return session
+
+        monkeypatch.setattr(
+            "xbox_manager.infrastructure.microsoft.transport.AsyncSession", build_session
+        )
+        transport = CurlCffiTransport()
+
+        asyncio.run(transport.request("GET", "https://example.test/one"))
+        asyncio.run(transport.request("GET", "https://example.test/two"))
+
+        assert len(created) == 2
+        assert created[0] is not created[1]
+        asyncio.run(transport.close())
+        assert created[1].closed is True
+
     def test_maps_response_onto_dto(self) -> None:
         fake_response = _FakeCurlResponse(
             status_code=302,

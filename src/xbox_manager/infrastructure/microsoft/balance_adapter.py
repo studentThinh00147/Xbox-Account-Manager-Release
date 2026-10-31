@@ -55,6 +55,7 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
         harvester: SessionHarvesterProtocol | None = None,
         cooldown_tracker: HostCooldownTracker | None = None,
         slow_concurrency: int = 3,
+        auto_enrich_profile: bool = False,
     ) -> None:
         self.secret_store = secret_store
         self.transport = transport
@@ -63,6 +64,7 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
         self.auth_flow = MicrosoftAuthFlow(transport, self.jitter, self.cooldown_tracker)
         self.harvester = harvester
         self._slow_semaphore = asyncio.Semaphore(max(1, slow_concurrency))
+        self.auto_enrich_profile = auto_enrich_profile
         self.flow_audit: FlowAudit = FlowAudit()
 
     def _load_session(self, account: Account) -> MicrosoftSessionData:
@@ -309,6 +311,17 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
                 pass
         if session.country_code is not None:
             account.country = session.country_code
+        if (
+            self.auto_enrich_profile
+            and account.display_name is None
+            and session.has_authenticated_cookies()
+        ):
+            try:
+                await self.enrich_profile(account, session)
+            except (RateLimitedError, AccessDeniedError):
+                pass
+            except Exception:
+                pass
         self._store_session(account, session)
         return amount, currency, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
 

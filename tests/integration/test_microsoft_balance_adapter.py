@@ -148,6 +148,7 @@ def _adapter(
     jitter: JitterPolicy | None = None,
     harvester: SessionHarvesterProtocol | None = None,
     cooldown_tracker: HostCooldownTracker | None = None,
+    auto_enrich_profile: bool = False,
 ) -> tuple[MicrosoftBalanceAdapter, MockHttpTransport]:
     transport = MockHttpTransport([*responses, _json([])])
     return (
@@ -157,6 +158,7 @@ def _adapter(
             jitter or RecordingJitter(),
             harvester=harvester,
             cooldown_tracker=cooldown_tracker,
+            auto_enrich_profile=auto_enrich_profile,
         ),
         transport,
     )
@@ -1108,3 +1110,42 @@ class TestJwtProfileExtractionLifecycle:
         assert account.country == "VN"
         assert len(transport.requests) == 2
         assert transport.requests[1]["url"] == ADDRESS_URL
+
+    def test_auto_enrich_profile_fetches_amc_jwt_and_populates_display_name(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        jwt_token = _make_test_jwt(
+            {
+                "name": "Auto Enriched Gamer",
+                "preferred_username": "autoenrich@outlook.com",
+                "ctry": "US",
+            }
+        )
+        account = Account(
+            identifier="autoenrich@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(
+                mock_secret_store,
+                cookies={"MSPAuth": "auth"},
+            ),
+        )
+        adapter, transport = _adapter(
+            mock_secret_store,
+            [
+                _json([_instrument("12.00", "USD")]),
+                _json([{"country": "US"}]),
+                HttpResponseDTO(
+                    status_code=302,
+                    cookies={"AMCSecAuthJWT": jwt_token},
+                    url="https://account.microsoft.com/",
+                ),
+            ],
+            auto_enrich_profile=True,
+        )
+
+        amount, currency, _ = asyncio.run(adapter.fetch_balance(account))
+
+        assert amount == 12.0
+        assert currency == "USD"
+        assert account.display_name == "Auto Enriched Gamer"
+        assert account.country == "US"
+        assert len(transport.requests) == 3
