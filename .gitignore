@@ -17,6 +17,7 @@ build/
 *.egg-info/
 *.egg
 *.spec
+!packaging/*.spec
 
 # Testing & Coverage
 .pytest_cache/
