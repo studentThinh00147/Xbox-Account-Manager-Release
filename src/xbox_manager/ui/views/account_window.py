@@ -76,32 +76,59 @@ QPushButton {
     border-radius: 5px; background: #ffffff; color: #1d2939;
 }
 QPushButton#primary {
-    background: #175cd3; border-color: #175cd3; color: #ffffff;
+    background: #155eef; border-color: #155eef; color: #ffffff;
     font-weight: 600;
 }
 QPushButton#danger {
     background: #b42318; border-color: #b42318; color: #ffffff;
     font-weight: 600;
 }
+QPushButton#success {
+    background: #067647; border-color: #067647; color: #ffffff;
+    font-weight: 600;
+}
+QPushButton#purple {
+    background: #7f56d9; border-color: #7f56d9; color: #ffffff;
+    font-weight: 600;
+}
+QPushButton#teal {
+    background: #0e9384; border-color: #0e9384; color: #ffffff;
+    font-weight: 600;
+}
+QPushButton#secondary {
+    background: #ffffff; border-color: #d0d5dd; color: #344054;
+    font-weight: 600;
+}
 QPushButton:hover { border-color: #98a2b3; background: #f9fafb; }
-QPushButton#primary:hover { background: #1849a9; border-color: #1849a9; }
+QPushButton#primary:hover { background: #004eeb; border-color: #004eeb; }
 QPushButton#danger:hover { background: #912018; border-color: #912018; }
+QPushButton#success:hover { background: #05603a; border-color: #05603a; }
+QPushButton#purple:hover { background: #6941c6; border-color: #6941c6; }
+QPushButton#teal:hover { background: #0b7a6d; border-color: #0b7a6d; }
+QPushButton#secondary:hover { background: #f9fafb; border-color: #98a2b3; }
 QPushButton:pressed { background: #e4e7ec; }
-QPushButton#primary:pressed { background: #153e90; }
+QPushButton#primary:pressed { background: #003fbe; }
 QPushButton#danger:pressed { background: #7a271a; }
+QPushButton#success:pressed { background: #044e2e; }
+QPushButton#purple:pressed { background: #53389e; }
+QPushButton#teal:pressed { background: #0a6e62; }
+QPushButton#secondary:pressed { background: #f2f4f7; border-color: #98a2b3; }
 QPushButton:disabled { color: #98a2b3; background: #f2f4f7; border-color: #eaecf0; }
 QPushButton:focus, QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus {
     border: 2px solid #2e90fa;
 }
 QTableView {
     background: #ffffff; border: 0; gridline-color: #eaecf0;
-    selection-background-color: #eff8ff; alternate-background-color: #f9fafb;
+    selection-background-color: #dbeafe; selection-color: #0f172a;
+    alternate-background-color: #f9fafb;
 }
 QHeaderView::section {
     background: #f9fafb; color: #475467; font-weight: 600;
     padding: 10px 8px; border: 0; border-bottom: 1px solid #eaecf0;
 }
 QTableView::item { padding: 8px; border-bottom: 1px solid #f2f4f7; }
+QTableView::item:selected { background-color: #dbeafe; color: #0f172a; }
+QTableView::item:selected:hover { background-color: #bfdbfe; color: #0f172a; }
 QDialog { background: #ffffff; }
 """
 
@@ -453,7 +480,8 @@ class AccountWindow(QMainWindow):
         self.search_button = QPushButton("Tìm kiếm")
         self.search_button.setObjectName("primary")
         self.reset_button = QPushButton("Đặt lại")
-        self.reload_button = QPushButton("Tải lại")
+        self.reload_button = QPushButton("Làm mới")
+        self.reload_button.setObjectName("secondary")
         filter_widgets: tuple[QWidget, ...] = (
             QLabel("Tìm kiếm"),
             self.search_input,
@@ -476,10 +504,13 @@ class AccountWindow(QMainWindow):
         self.add_button = QPushButton("+ Thêm")
         self.add_button.setObjectName("primary")
         self.import_button = QPushButton("Nhập hàng loạt")
+        self.import_button.setObjectName("purple")
         self.bulk_delete_button = QPushButton("Xóa đã chọn")
         self.bulk_delete_button.setObjectName("danger")
         self.export_button = QPushButton("Xuất CSV")
+        self.export_button.setObjectName("teal")
         self.balance_button = QPushButton("Kiểm tra số dư")
+        self.balance_button.setObjectName("success")
         for button in (
             self.add_button,
             self.import_button,
@@ -530,7 +561,7 @@ class AccountWindow(QMainWindow):
         self.search_input.setToolTip("Tìm theo email, tên hiển thị hoặc ghi chú")
         self.search_button.setToolTip("Áp dụng tìm kiếm và bộ lọc")
         self.reset_button.setToolTip("Xóa nội dung tìm kiếm và bộ lọc")
-        self.reload_button.setToolTip("Tải lại danh sách tài khoản")
+        self.reload_button.setToolTip("Làm mới danh sách tài khoản và quốc gia")
         self.add_button.setToolTip("Thêm một tài khoản")
         self.import_button.setToolTip("Nhập nhiều tài khoản từ văn bản hoặc tệp CSV")
         self.export_button.setToolTip("Xuất các tài khoản đang hiển thị ra CSV")
@@ -575,7 +606,7 @@ class AccountWindow(QMainWindow):
         self.search_input.textChanged.connect(self._on_search_text_changed)
         self.search_button.clicked.connect(self._search)
         self.reset_button.clicked.connect(self._reset)
-        self.reload_button.clicked.connect(self.view_model.refresh_current_page)
+        self.reload_button.clicked.connect(self._reload)
         self.previous_button.clicked.connect(self.view_model.previous_page)
         self.next_button.clicked.connect(self.view_model.next_page)
         self.page_size.currentIndexChanged.connect(self._page_size_changed)
@@ -652,10 +683,24 @@ class AccountWindow(QMainWindow):
         self.balance_button.setToolTip(f"Kiểm tra số dư cho {count} tài khoản đã chọn")
         self.bulk_delete_button.setToolTip(f"Xóa {count} tài khoản đã chọn")
 
+    def _reload(self) -> None:
+        self._load_countries()
+        self.view_model.refresh_current_page()
+
     def _load_countries(self) -> None:
-        self.country_combo.addItem("Tất cả", "")
-        for country, count in self.view_model.load_countries():
-            self.country_combo.addItem(f"{country} ({count})", country)
+        selected_country = str(self.country_combo.currentData() or "")
+        self.country_combo.blockSignals(True)
+        try:
+            self.country_combo.clear()
+            self.country_combo.addItem("Tất cả", "")
+            for country, count in self.view_model.load_countries():
+                self.country_combo.addItem(f"{country} ({count})", country)
+            selected_index = (
+                self.country_combo.findData(selected_country) if selected_country else 0
+            )
+            self.country_combo.setCurrentIndex(max(0, selected_index))
+        finally:
+            self.country_combo.blockSignals(False)
 
     def _on_search_text_changed(self, _text: str) -> None:
         self._search_timer.start(200)
