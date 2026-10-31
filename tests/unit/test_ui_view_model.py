@@ -148,10 +148,53 @@ def test_window_reload_button_refreshes_current_page(qtbot: QtBot) -> None:
     qtbot.addWidget(window)
     window.view_model.model.set_items([make_item()])
 
-    assert window.reload_button.text() == "Tải lại"
+    assert window.reload_button.text() == "Làm mới"
+    assert window.reload_button.toolTip() == "Làm mới danh sách tài khoản và quốc gia"
     window.reload_button.click()
 
     assert window.view_model.model.rowCount() == 0
+    assert window.country_combo.count() == 1
+
+
+def test_window_reload_refreshes_countries_without_duplicates(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = AccountWindow()
+    qtbot.addWidget(window)
+    refresh_calls: list[str] = []
+    countries = [("US", 2), ("CA", 1)]
+
+    monkeypatch.setattr(window.view_model, "load_countries", lambda: countries)
+    monkeypatch.setattr(
+        window.view_model, "refresh_current_page", lambda: refresh_calls.append("refresh")
+    )
+    window._load_countries()
+    window.country_combo.setCurrentIndex(window.country_combo.findData("US"))
+
+    countries = [("US", 3), ("CA", 2), ("GB", 1)]
+    window.reload_button.click()
+
+    assert refresh_calls == ["refresh"]
+    assert window.country_combo.count() == 4
+    assert window.country_combo.currentData() == "US"
+    assert window.country_combo.itemText(window.country_combo.currentIndex()) == "US (3)"
+
+
+def test_window_action_buttons_have_semantic_styles(qtbot: QtBot) -> None:
+    window = AccountWindow()
+    qtbot.addWidget(window)
+    style = window.styleSheet()
+
+    assert window.balance_button.objectName() == "success"
+    assert window.import_button.objectName() == "purple"
+    assert window.export_button.objectName() == "teal"
+    assert window.reload_button.objectName() == "secondary"
+    for selector in ("#success", "#purple", "#teal", "#secondary"):
+        assert f"QPushButton{selector}" in style
+    assert "selection-background-color: #dbeafe" in style
+    assert "selection-color: #0f172a" in style
+    assert "QTableView::item:selected" in style
+    assert "QTableView::item:selected:hover" in style
 
 
 def test_window_clicking_checkbox_column_toggles_row(qtbot: QtBot) -> None:
