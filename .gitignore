@@ -57,7 +57,7 @@ logs/
 .gemini/
 .codegraph/
 .mcp.json
-AGENTS.md
-CLAUDE.md
+# AGENTS.md
+# CLAUDE.md
 GEMINI.md
 opencode.jsonc
