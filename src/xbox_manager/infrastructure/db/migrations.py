@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 4
+TARGET_SCHEMA_VERSION = 5
 
 
 def get_schema_version(conn: sqlite3.Connection) -> int:
@@ -179,7 +179,7 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             )
             cursor.execute("DROP TABLE sync_batches;")
             cursor.execute("ALTER TABLE sync_batches_v4 RENAME TO sync_batches;")
-            cursor.execute(f"PRAGMA user_version = {TARGET_SCHEMA_VERSION};")
+            cursor.execute("PRAGMA user_version = 4;")
             conn.commit()
         except sqlite3.Error as exc:
             with contextlib.suppress(sqlite3.Error):
@@ -190,4 +190,58 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             ) from exc
         finally:
             cursor.execute("PRAGMA foreign_keys = ON;")
+            cursor.close()
+
+    if get_schema_version(conn) == 4:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS order_history (
+                    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id              INTEGER NOT NULL,
+                    order_id                TEXT NOT NULL,
+                    ordered_date            TEXT NOT NULL,
+                    description             TEXT NOT NULL,
+                    amount                  REAL NOT NULL,
+                    currency                TEXT NOT NULL,
+                    order_state             TEXT NOT NULL,
+                    transaction_status      INTEGER NOT NULL DEFAULT 0,
+                    piid                    TEXT NULL,
+                    user_id                 TEXT NULL,
+                    email                   TEXT NULL,
+                    country                 TEXT NULL,
+                    line_items_json         TEXT NULL,
+                    synced_at               TEXT NOT NULL DEFAULT (
+                        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                    ),
+                    CONSTRAINT uq_order_history_account_order UNIQUE (account_id, order_id),
+                    CONSTRAINT fk_order_history_account_id FOREIGN KEY (account_id)
+                        REFERENCES accounts(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_order_history_account_id
+                ON order_history(account_id);
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_order_history_ordered_date
+                ON order_history(ordered_date DESC);
+                """
+            )
+            cursor.execute(f"PRAGMA user_version = {TARGET_SCHEMA_VERSION};")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 4 to version 5",
+                safe_details=str(exc),
+            ) from exc
+        finally:
             cursor.close()

@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from xbox_manager.core.entities import Account, AccountFilterDTO
+from xbox_manager.core.dto import AccountFilterDTO
+from xbox_manager.core.entities import Account
 from xbox_manager.core.value_objects import AccountSortField, AuthState, SyncStatus
 from xbox_manager.infrastructure.db.connection import create_connection
 from xbox_manager.infrastructure.db.migrations import initialize_database

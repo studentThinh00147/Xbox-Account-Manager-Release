@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from xbox_manager.core.entities import AccountBatchItemDTO
+from xbox_manager.core.dto import AccountBatchItemDTO
 from xbox_manager.infrastructure.db.connection import (
     create_connection,
     get_default_database_path,

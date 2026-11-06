@@ -58,10 +58,12 @@ from xbox_manager.core.exceptions import (
     AccountLimitExceededError,
     ValidationError,
 )
+from xbox_manager.core.protocols import OrderHistoryUseCaseProtocol
 from xbox_manager.core.value_objects import AccountSortField, ViewState
 from xbox_manager.services.account_service import AccountService
 from xbox_manager.services.balance_check_service import BalanceCheckService
 from xbox_manager.ui.viewmodels.account_view_model import AccountViewModel
+from xbox_manager.ui.views.order_history_dialog import OrderHistoryDialog
 from xbox_manager.ui.workers.balance_check_worker import BalanceCheckWorker
 
 STYLE = """
@@ -242,11 +244,13 @@ class ActionItemDelegate(QStyledItemDelegate):
     action_triggered = Signal(int, str)
     ACTIONS = (
         ("Số dư", "check", "Kiểm tra số dư tài khoản", "#067647"),
+        ("Lịch sử", "history", "Xem lịch sử đơn hàng", "#7f56d9"),
         ("Sửa", "edit", "Sửa thông tin tài khoản", "#3538cd"),
         ("Xóa", "delete", "Xóa tài khoản", "#dc2626"),
     )
     NORMAL_COLORS: ClassVar[tuple[QColor, ...]] = (
         QColor("#067647"),
+        QColor("#7f56d9"),
         QColor("#3538cd"),
         QColor("#dc2626"),
     )
@@ -254,9 +258,11 @@ class ActionItemDelegate(QStyledItemDelegate):
         QBrush(NORMAL_COLORS[0]),
         QBrush(NORMAL_COLORS[1]),
         QBrush(NORMAL_COLORS[2]),
+        QBrush(NORMAL_COLORS[3]),
     )
     HOVER_COLORS: ClassVar[tuple[QColor, ...]] = (
         QColor("#1849a9"),
+        QColor("#6941c6"),
         QColor("#292b9f"),
         QColor("#b91c1c"),
     )
@@ -264,6 +270,7 @@ class ActionItemDelegate(QStyledItemDelegate):
         QBrush(HOVER_COLORS[0]),
         QBrush(HOVER_COLORS[1]),
         QBrush(HOVER_COLORS[2]),
+        QBrush(HOVER_COLORS[3]),
     )
     PRESSED_COLOR: ClassVar[QColor] = QColor("#101828")
     PRESSED_BRUSH: ClassVar[QBrush] = QBrush(PRESSED_COLOR)
@@ -284,12 +291,13 @@ class ActionItemDelegate(QStyledItemDelegate):
             self._cached_font_metrics = QFontMetrics(self._font)
         return self._cached_font_metrics
 
-    @staticmethod
-    def _button_rects(rect: QRect) -> list[QRect]:
+    @classmethod
+    def _button_rects(cls, rect: QRect) -> list[QRect]:
         gap = 4
-        margin = 5
-        available = max(0, rect.width() - margin * 2 - gap * 2)
-        width = available // 3
+        margin = 4
+        count = len(cls.ACTIONS)
+        available = max(0, rect.width() - margin * 2 - gap * (count - 1))
+        width = available // count
         return [
             QRect(
                 rect.x() + margin + position * (width + gap),
@@ -297,7 +305,7 @@ class ActionItemDelegate(QStyledItemDelegate):
                 width,
                 rect.height() - 14,
             )
-            for position in range(3)
+            for position in range(count)
         ]
 
     @override
@@ -448,6 +456,7 @@ class AccountWindow(QMainWindow):
         service: AccountService | None = None,
         parent: QWidget | None = None,
         balance_check_service: BalanceCheckService | None = None,
+        order_history_service: OrderHistoryUseCaseProtocol | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Quản lý tài khoản")
@@ -456,6 +465,7 @@ class AccountWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self._service = service
         self._balance_service = balance_check_service
+        self._order_history_service = order_history_service
         self.view_model = AccountViewModel(service)
         self._pressed_check_state: tuple[int, bool] | None = None
         self._checking_account_ids: set[int] = set()
@@ -503,6 +513,7 @@ class AccountWindow(QMainWindow):
         header.addStretch()
         self.add_button = QPushButton("+ Thêm")
         self.add_button.setObjectName("primary")
+        self.add_button.hide()
         self.import_button = QPushButton("Nhập hàng loạt")
         self.import_button.setObjectName("purple")
         self.bulk_delete_button = QPushButton("Xóa đã chọn")
@@ -536,11 +547,12 @@ class AccountWindow(QMainWindow):
         header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         header_view.resizeSection(5, 140)
         header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
-        header_view.resizeSection(6, 200)
+        header_view.resizeSection(6, 250)
         header_view.setStretchLastSection(False)
         self.table.setHorizontalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
         self.table.viewport().setMouseTracking(True)
         self.table.setSortingEnabled(True)
+        self.table.setColumnHidden(2, True)
         self.action_delegate = ActionItemDelegate(self.table)
         self.table.setItemDelegateForColumn(6, self.action_delegate)
         self.progress = QProgressBar()
@@ -865,10 +877,25 @@ class AccountWindow(QMainWindow):
             if item.id in self._checking_account_ids or item.view_state == ViewState.SYNCING:
                 return
             self._start_balance_check([item.id])
+        elif action == "history":
+            self._show_order_history(row)
         elif action == "edit":
             self._edit_row(row)
         elif action == "delete":
             self._delete_rows([row])
+
+    def _show_order_history(self, row: int) -> None:
+        if self._order_history_service is None:
+            return
+        item = self.view_model.model.item_at(row)
+
+        dialog = OrderHistoryDialog(
+            account_id=item.id,
+            identifier=item.identifier,
+            order_service=self._order_history_service,
+            parent=self,
+        )
+        dialog.exec()
 
     def _context_menu(self, position: QPoint) -> None:
         index = self.table.indexAt(position)
@@ -878,6 +905,7 @@ class AccountWindow(QMainWindow):
         item = self.view_model.model.item_at(row)
         menu = QMenu(self)
         check = menu.addAction("Kiểm tra số dư")
+        history = menu.addAction("Lịch sử đơn hàng")
         copy_email = menu.addAction("Sao chép email")
         copy_password = menu.addAction("Sao chép mật khẩu")
         edit = menu.addAction("Chỉnh sửa")
@@ -886,6 +914,8 @@ class AccountWindow(QMainWindow):
         if chosen == check:
             if item.id not in self._checking_account_ids and item.view_state != ViewState.SYNCING:
                 self._start_balance_check([item.id])
+        elif chosen == history:
+            self._show_order_history(row)
         elif chosen == copy_email:
             from PySide6.QtWidgets import QApplication
 

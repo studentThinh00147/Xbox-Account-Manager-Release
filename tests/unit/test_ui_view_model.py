@@ -121,7 +121,7 @@ def test_window_columns_follow_fixed_and_stretch_policy(qtbot: QtBot) -> None:
     assert header.sectionResizeMode(5) == QHeaderView.ResizeMode.Fixed
     assert header.sectionSize(5) == 140
     assert header.sectionResizeMode(6) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionSize(6) == 200
+    assert header.sectionSize(6) == 250
 
 
 def test_window_page_size_combo_updates_view_model(qtbot: QtBot) -> None:

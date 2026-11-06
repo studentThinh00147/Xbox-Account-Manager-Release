@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from xbox_manager.core.entities import AccountCreateDTO
+from xbox_manager.core.dto import AccountCreateDTO
 from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
 from xbox_manager.infrastructure.security.dpapi_store import DevFallbackSecretStore
 from xbox_manager.services.account_service import AccountService

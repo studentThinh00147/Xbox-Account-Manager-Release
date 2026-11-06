@@ -7,13 +7,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from xbox_manager.core.entities import (
-    Account,
+from xbox_manager.core.dto import (
     AccountBalanceUpdateDTO,
     AccountFilterDTO,
-    SyncAccountError,
-    SyncBatch,
 )
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccountDuplicateError,
     RecordNotFoundError,

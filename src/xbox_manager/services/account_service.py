@@ -48,6 +48,10 @@ class AccountService:
         self._logger = logging.getLogger("xbox_manager.accounts")
         self._credential_line_parser = CredentialLineParser()
 
+    @property
+    def repository(self) -> AccountRepositoryProtocol:
+        return self._repo
+
     def create_account(self, dto: AccountCreateDTO) -> Account:
         """Validate and persist a new account with secure default state."""
         identifier = dto.identifier.strip().lower()

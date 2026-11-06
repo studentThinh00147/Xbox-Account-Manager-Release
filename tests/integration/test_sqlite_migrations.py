@@ -74,8 +74,8 @@ class TestSqliteMigrations:
         cursor.close()
         conn.close()
 
-    def test_target_schema_version_is_four(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 4
+    def test_target_schema_version_is_five(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 5
 
     def test_fresh_schema_contains_nullable_password_column(self) -> None:
         conn = sqlite3.connect(":memory:")

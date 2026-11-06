@@ -7,15 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from xbox_manager.core.entities import (
-    Account,
+from xbox_manager.core.dto import (
     AccountBatchItemDTO,
     AccountCreateDTO,
     AccountFilterDTO,
     AccountUpdateDTO,
-    SyncAccountError,
-    SyncBatch,
 )
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccountDuplicateError,
     InvalidIdentifierError,

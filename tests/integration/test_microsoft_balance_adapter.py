@@ -24,6 +24,7 @@ from xbox_manager.core.value_objects import AuthState, BalanceSource
 from xbox_manager.infrastructure.microsoft.balance_adapter import (
     ADDRESS_URL,
     BALANCE_URL,
+    TRANSACTIONS_URL,
     MicrosoftBalanceAdapter,
 )
 from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker
@@ -739,6 +740,86 @@ class TestBalancePayloadParsing:
 
         with pytest.raises(TokenExpiredError, match="hết hạn"):
             asyncio.run(adapter.fetch_balance(account))
+
+    def test_fetch_order_history_returns_parsed_orders(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        order_payload = {
+            "pageSize": 100,
+            "hasMoreRecords": False,
+            "orders": [
+                {
+                    "orderId": "order-123",
+                    "orderedDate": "2026-09-29T11:37:42.0182515+00:00",
+                    "description": "500 Robux",
+                    "amount": 4.99,
+                    "currency": "USD",
+                    "orderState": "Purchased",
+                    "transactionStatus": 0,
+                    "orderLineItems": [
+                        {
+                            "orderLineItemId": "item-123",
+                            "productType": "Consumable",
+                            "description": "500 Robux:Roblox - Windows",
+                            "productId": "9PH0VHQ4CNFF",
+                            "quantity": 1,
+                            "currency": "USD",
+                            "totalAmount": 4.99,
+                            "tax": 0.0,
+                        }
+                    ],
+                }
+            ],
+        }
+        account = Account(
+            identifier="orders@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, _transport = _adapter(mock_secret_store, [_json(order_payload)])
+
+        orders = asyncio.run(adapter.fetch_order_history(account))
+        assert len(orders) == 1
+        assert orders[0].order_id == "order-123"
+        assert orders[0].amount == 4.99
+        assert orders[0].currency == "USD"
+        assert len(orders[0].line_items) == 1
+        assert orders[0].line_items[0].robux_amount == 500
+
+    def test_fetch_order_history_follows_continuation_token(
+        self, mock_secret_store: DevFallbackSecretStore
+    ) -> None:
+        def make_order(order_id: str, ordered_date: str) -> dict[str, Any]:
+            return {
+                "orderId": order_id,
+                "orderedDate": ordered_date,
+                "description": "500 Robux",
+                "amount": 4.99,
+                "currency": "USD",
+                "orderState": "Purchased",
+                "orderLineItems": [],
+            }
+
+        first_page = {
+            "hasMoreRecords": True,
+            "continuationToken": "page-2",
+            "orders": [make_order("order-old", "2026-09-29T11:37:42+00:00")],
+        }
+        second_page = {
+            "hasMoreRecords": False,
+            "orders": [make_order("order-new", "2026-09-30T11:37:42+00:00")],
+        }
+        account = Account(
+            identifier="orders@outlook.com",
+            encrypted_secret_blob=_stored_session_blob(mock_secret_store),
+        )
+        adapter, transport = _adapter(mock_secret_store, [_json(first_page), _json(second_page)])
+
+        orders = asyncio.run(adapter.fetch_order_history(account))
+
+        assert [order.order_id for order in orders] == ["order-new", "order-old"]
+        assert len(transport.requests) == 2
+        assert transport.requests[0]["url"] == TRANSACTIONS_URL
+        assert "continuationToken=page-2" in transport.requests[1]["url"]
 
 
 @pytest.mark.integration

@@ -7,17 +7,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 import xbox_manager.services.account_service as account_service_module
-from xbox_manager.core.entities import (
-    Account,
+from xbox_manager.core.dto import (
     AccountBalanceUpdateDTO,
     AccountBatchItemDTO,
     AccountCreateDTO,
     AccountFilterDTO,
     AccountListItemDTO,
     AccountUpdateDTO,
-    SyncAccountError,
-    SyncBatch,
+    OrderTransactionDTO,
 )
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccountDuplicateError,
     AccountLimitExceededError,
@@ -73,6 +72,7 @@ class InMemoryAccountRepository:
         self._accounts: dict[int, Account] = {}
         self._batches: dict[int, SyncBatch] = {}
         self._errors: list[SyncAccountError] = []
+        self._order_history: dict[int, dict[str, OrderTransactionDTO]] = {}
         self._next_account_id = 1
         self._next_batch_id = 1
         self.last_filter: AccountFilterDTO | None = None
@@ -365,6 +365,23 @@ class InMemoryAccountRepository:
                 source=update.balance_source,
                 status=update.last_sync_status,
             )
+
+    def save_order_history(self, account_id: int, orders: list[OrderTransactionDTO]) -> int:
+        stored_orders = self._order_history.setdefault(account_id, {})
+        created = 0
+        for order in orders:
+            if order.order_id not in stored_orders:
+                created += 1
+            stored_orders[order.order_id] = replace(order)
+        return created
+
+    def get_order_history(self, account_id: int) -> list[OrderTransactionDTO]:
+        stored_orders = self._order_history.get(account_id, {})
+        return sorted(
+            (replace(order) for order in stored_orders.values()),
+            key=lambda order: order.ordered_date,
+            reverse=True,
+        )
 
     def create_sync_batch(self, batch: SyncBatch) -> SyncBatch:
         stored = replace(batch)

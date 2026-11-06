@@ -15,6 +15,7 @@ from xbox_manager.infrastructure.microsoft.harvester import configure_browser_en
 from xbox_manager.infrastructure.security.dpapi_store import get_default_secret_store
 from xbox_manager.services.account_service import AccountService
 from xbox_manager.services.balance_check_service import BalanceCheckService
+from xbox_manager.services.order_history_service import OrderHistoryService
 from xbox_manager.ui.views.account_window import AccountWindow
 from xbox_manager.utils.logging_config import setup_logging
 
@@ -34,7 +35,12 @@ def main() -> int:
         secret_store=secret_store, transport=transport, auto_enrich_profile=True
     )
     balance_service = BalanceCheckService(repository, balance_source)
-    window = AccountWindow(account_service, balance_check_service=balance_service)
+    order_history_service = OrderHistoryService(repository, repository, balance_source)
+    window = AccountWindow(
+        account_service,
+        balance_check_service=balance_service,
+        order_history_service=order_history_service,
+    )
 
     def cleanup() -> None:
         asyncio.run(balance_service.close())

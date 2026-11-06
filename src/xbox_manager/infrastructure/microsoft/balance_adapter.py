@@ -6,7 +6,9 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
+from xbox_manager.core.dto import OrderTransactionDTO
 from xbox_manager.core.entities import Account
 from xbox_manager.core.exceptions import (
     AccessDeniedError,
@@ -18,6 +20,7 @@ from xbox_manager.core.exceptions import (
 )
 from xbox_manager.core.protocols import (
     BalanceSourceProtocol,
+    OrderHistorySourceProtocol,
     SecretStoreProtocol,
     SessionHarvesterProtocol,
 )
@@ -25,12 +28,16 @@ from xbox_manager.core.value_objects import AuthState, BalanceSource
 from xbox_manager.infrastructure.microsoft.auth_flow import MicrosoftAuthFlow
 from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker, parse_retry_after
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
+from xbox_manager.infrastructure.microsoft.order_parser import (
+    parse_payment_transactions_result,
+)
 from xbox_manager.infrastructure.microsoft.profile_parser import extract_profile_from_jwt
 from xbox_manager.infrastructure.microsoft.session import MicrosoftSessionData
 from xbox_manager.infrastructure.microsoft.transport import HttpTransportProtocol
 
 BALANCE_URL = "https://paymentinstruments.mp.microsoft.com/v6.0/users/me/paymentInstrumentsEx?status=active,removed&language=en-GB"
 ADDRESS_URL = "https://paymentinstruments.mp.microsoft.com/v6.0/users/me/addresses"
+TRANSACTIONS_URL = "https://paymentinstruments.mp.microsoft.com/v6.0/users/me/paymentTransactions"
 
 
 @dataclass(slots=True)
@@ -46,7 +53,7 @@ class FlowAudit:
     balance_currency: str | None = None
 
 
-class MicrosoftBalanceAdapter(BalanceSourceProtocol):
+class MicrosoftBalanceAdapter(BalanceSourceProtocol, OrderHistorySourceProtocol):
     def __init__(
         self,
         secret_store: SecretStoreProtocol,
@@ -101,6 +108,13 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
     def _store_session(self, account: Account, session: MicrosoftSessionData) -> None:
         account.encrypted_secret_blob = self.secret_store.encrypt(session.serialize())
         account.auth_state = AuthState.AUTHENTICATED
+
+    @staticmethod
+    def _require_pifd_token(session: MicrosoftSessionData) -> str:
+        token = session.pifd_token
+        if token is None:
+            raise AuthenticationError("Thiếu token thanh toán Microsoft.")
+        return token
 
     async def enrich_profile(self, account: Account, session: MicrosoftSessionData) -> bool:
         if account.display_name is not None and account.country is not None:
@@ -324,6 +338,59 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol):
                 pass
         self._store_session(account, session)
         return amount, currency, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
+
+    @staticmethod
+    def _transactions_url(continuation_token: str | None) -> str:
+        if not continuation_token:
+            return TRANSACTIONS_URL
+        query = urlencode({"continuationToken": continuation_token})
+        return f"{TRANSACTIONS_URL}?{query}"
+
+    async def _fetch_all_transactions(self, token: str) -> list[OrderTransactionDTO]:
+        collected: dict[str, OrderTransactionDTO] = {}
+        seen_tokens: set[str] = set()
+        continuation_token: str | None = None
+        while True:
+            payload = await self._request_json(self._transactions_url(continuation_token), token)
+            page = parse_payment_transactions_result(payload)
+            for order in page.orders:
+                collected.setdefault(order.order_id, order)
+            next_token = page.continuation_token
+            if not page.has_more or next_token is None or next_token in seen_tokens:
+                break
+            seen_tokens.add(next_token)
+            continuation_token = next_token
+        orders = list(collected.values())
+        orders.sort(key=lambda order: order.ordered_date, reverse=True)
+        return orders
+
+    async def fetch_order_history(self, account: Account) -> list[OrderTransactionDTO]:
+        session = self._load_session(account)
+        if not session.token_is_valid():
+            if session.has_authenticated_cookies():
+                try:
+                    await self._acquire_token(session)
+                except TokenExpiredError:
+                    await self._full_login(account, session)
+            else:
+                await self._full_login(account, session)
+        token = self._require_pifd_token(session)
+        await self.jitter.apply_jitter(JitterStage.API_DISPATCH)
+        try:
+            orders = await self._fetch_all_transactions(token)
+        except TokenExpiredError:
+            session.pifd_token = None
+            session.pifd_expires_at = None
+            try:
+                await self._acquire_token(session)
+            except TokenExpiredError:
+                if account.encrypted_password_blob is None:
+                    raise
+                await self._full_login(account, session)
+            refreshed_token = self._require_pifd_token(session)
+            orders = await self._fetch_all_transactions(refreshed_token)
+        self._store_session(account, session)
+        return orders
 
     async def close(self) -> None:
         try:

@@ -7,7 +7,12 @@ Uses typing.Protocol and @runtime_checkable for dependency inversion.
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from xbox_manager.core.dto import AccountBalanceUpdateDTO, AccountFilterDTO, AccountListItemDTO
+from xbox_manager.core.dto import (
+    AccountBalanceUpdateDTO,
+    AccountFilterDTO,
+    AccountListItemDTO,
+    OrderTransactionDTO,
+)
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.value_objects import AccountSortField, AuthState, BalanceSource, SyncStatus
 
@@ -127,14 +132,48 @@ class SyncBatchRepositoryProtocol(Protocol):
 
 
 @runtime_checkable
+class AccountLookupProtocol(Protocol):
+    def get_by_id(self, account_id: int) -> Account | None: ...
+
+
+@runtime_checkable
+class OrderHistoryRepositoryProtocol(Protocol):
+    def save_order_history(self, account_id: int, orders: list[OrderTransactionDTO]) -> int: ...
+
+    def get_order_history(self, account_id: int) -> list[OrderTransactionDTO]: ...
+
+
+class OrderHistoryUseCaseProtocol(Protocol):
+    """Application-level order history use cases consumed by the presentation layer."""
+
+    def get_order_history(self, account_id: int) -> list[OrderTransactionDTO]:
+        """Return persisted order transactions for an account."""
+        ...
+
+    async def sync_order_history(self, account_id: int) -> list[OrderTransactionDTO]:
+        """Fetch upstream transactions, persist them, and return the result."""
+        ...
+
+
+@runtime_checkable
 class AccountRepositoryProtocol(
     AccountReaderProtocol,
     AccountWriterProtocol,
     AccountBalanceSyncProtocol,
     SyncBatchRepositoryProtocol,
+    OrderHistoryRepositoryProtocol,
     Protocol,
 ):
     pass
+
+
+@runtime_checkable
+class OrderHistorySourceProtocol(Protocol):
+    """Port for retrieving order history from an external provider."""
+
+    async def fetch_order_history(self, account: Account) -> list[OrderTransactionDTO]:
+        """Retrieve order history transactions for account."""
+        ...
 
 
 @runtime_checkable

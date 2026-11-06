@@ -21,10 +21,6 @@ from xbox_manager.core.protocols import (
 from xbox_manager.core.value_objects import AuthState, BatchStatus, SyncStatus, TriggerType
 
 
-class ClosableBalanceSourceProtocol(BalanceSourceProtocol):
-    async def close(self) -> None: ...
-
-
 class BalanceCheckService:
     """Run bounded balance checks and persist each account result."""
 

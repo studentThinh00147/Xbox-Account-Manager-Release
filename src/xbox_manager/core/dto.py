@@ -1,13 +1,15 @@
 """Core data transfer objects for service and persistence boundaries."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
+    OrderState,
     SyncStatus,
+    TransactionProductType,
     ViewState,
     evaluate_view_state,
 )
@@ -99,3 +101,40 @@ class AccountFilterDTO:
     balance_updated_after: datetime | None = None
     country: str | None = None
     display_name: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class OrderLineItemDTO:
+    line_item_id: str
+    product_id: str
+    sku_id: str
+    product_type: str
+    description: str
+    quantity: int
+    total_amount: float
+    tax: float
+    classified_type: TransactionProductType = TransactionProductType.UNKNOWN
+    robux_amount: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class OrderTransactionDTO:
+    order_id: str
+    ordered_date: datetime
+    description: str
+    amount: float
+    currency: str
+    order_state: OrderState
+    transaction_status: int = 0
+    piid: str | None = None
+    user_id: str | None = None
+    email: str | None = None
+    country: str | None = None
+    line_items: tuple[OrderLineItemDTO, ...] = field(default_factory=tuple)
+
+
+@dataclass(slots=True, frozen=True)
+class OrderHistoryResult:
+    orders: list[OrderTransactionDTO] = field(default_factory=list)
+    has_more: bool = False
+    continuation_token: str | None = None

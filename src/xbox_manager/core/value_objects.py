@@ -63,6 +63,28 @@ class BalanceSource(StrEnum):
     REVERSE_MS_LOGIN_INTERNAL_API = "REVERSE_MS_LOGIN_INTERNAL_API"
 
 
+class OrderState(StrEnum):
+    """Order lifecycle state from Microsoft transactions."""
+
+    PURCHASED = "PURCHASED"
+    REFUNDED = "REFUNDED"
+    CANCELLED = "CANCELLED"
+    REDEEMED = "REDEEMED"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+class TransactionProductType(StrEnum):
+    """Product classification for order line items."""
+
+    ROBUX = "ROBUX"
+    GIFTCARD_REDEEM = "GIFTCARD_REDEEM"
+    GAME_PURCHASE = "GAME_PURCHASE"
+    SUBSCRIPTION = "SUBSCRIPTION"
+    CONSUMABLE_OTHER = "CONSUMABLE_OTHER"
+    UNKNOWN = "UNKNOWN"
+
+
 class ViewState(StrEnum):
     """Presentation view state mapped from account domain data (TechSpec §6)."""
 

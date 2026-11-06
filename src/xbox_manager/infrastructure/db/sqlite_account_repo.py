@@ -1,5 +1,6 @@
 """SQLite implementation of AccountRepositoryProtocol."""
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 
@@ -7,6 +8,8 @@ from xbox_manager.core.dto import (
     AccountBalanceUpdateDTO,
     AccountFilterDTO,
     AccountListItemDTO,
+    OrderLineItemDTO,
+    OrderTransactionDTO,
 )
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
@@ -19,7 +22,9 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     BatchStatus,
+    OrderState,
     SyncStatus,
+    TransactionProductType,
     TriggerType,
 )
 from xbox_manager.infrastructure.db.connection import transaction
@@ -27,6 +32,60 @@ from xbox_manager.infrastructure.db.connection import transaction
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _serialize_line_items(line_items: tuple[OrderLineItemDTO, ...]) -> str:
+    data = [
+        {
+            "line_item_id": item.line_item_id,
+            "product_id": item.product_id,
+            "sku_id": item.sku_id,
+            "product_type": item.product_type,
+            "description": item.description,
+            "quantity": item.quantity,
+            "total_amount": item.total_amount,
+            "tax": item.tax,
+            "classified_type": str(item.classified_type.value),
+            "robux_amount": item.robux_amount,
+        }
+        for item in line_items
+    ]
+    return json.dumps(data, separators=(",", ":"))
+
+
+def _deserialize_line_items(raw_json: str | None) -> tuple[OrderLineItemDTO, ...]:
+    if not raw_json:
+        return ()
+    try:
+        items_data = json.loads(raw_json)
+        if not isinstance(items_data, list):
+            return ()
+        items: list[OrderLineItemDTO] = []
+        for d in items_data:
+            if not isinstance(d, dict):
+                continue
+            type_val = str(d.get("classified_type", "UNKNOWN")).upper()
+            try:
+                classified_type = TransactionProductType(type_val)
+            except ValueError:
+                classified_type = TransactionProductType.UNKNOWN
+            items.append(
+                OrderLineItemDTO(
+                    line_item_id=str(d.get("line_item_id", "")),
+                    product_id=str(d.get("product_id", "")),
+                    sku_id=str(d.get("sku_id", "")),
+                    product_type=str(d.get("product_type", "")),
+                    description=str(d.get("description", "")),
+                    quantity=int(d.get("quantity", 1)),
+                    total_amount=float(d.get("total_amount", 0.0)),
+                    tax=float(d.get("tax", 0.0)),
+                    classified_type=classified_type,
+                    robux_amount=d.get("robux_amount"),
+                )
+            )
+        return tuple(items)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return ()
 
 
 def _format_datetime(dt: datetime | None) -> str | None:
@@ -816,3 +875,91 @@ class SqliteAccountRepository:
             if auto_vacuum_mode is not None and int(auto_vacuum_mode[0]) == 2:
                 cursor.execute("PRAGMA incremental_vacuum;")
             return deleted_count
+
+    def save_order_history(self, account_id: int, orders: list[OrderTransactionDTO]) -> int:
+        """Persist or update order transactions for an account."""
+        if not orders:
+            return 0
+        query = """
+            INSERT INTO order_history (
+                account_id, order_id, ordered_date, description, amount,
+                currency, order_state, transaction_status, piid, user_id,
+                email, country, line_items_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account_id, order_id) DO UPDATE SET
+                ordered_date = excluded.ordered_date,
+                description = excluded.description,
+                amount = excluded.amount,
+                currency = excluded.currency,
+                order_state = excluded.order_state,
+                transaction_status = excluded.transaction_status,
+                piid = excluded.piid,
+                user_id = excluded.user_id,
+                email = excluded.email,
+                country = excluded.country,
+                line_items_json = excluded.line_items_json,
+                synced_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now');
+        """
+        rows = [
+            (
+                account_id,
+                order.order_id,
+                _format_datetime(order.ordered_date),
+                order.description,
+                order.amount,
+                order.currency,
+                str(order.order_state.value),
+                order.transaction_status,
+                order.piid,
+                order.user_id,
+                order.email,
+                order.country,
+                _serialize_line_items(order.line_items),
+            )
+            for order in orders
+        ]
+        with transaction(self._conn) as cursor:
+            cursor.executemany(query, rows)
+            return len(rows)
+
+    def get_order_history(self, account_id: int) -> list[OrderTransactionDTO]:
+        """Retrieve stored order history for an account ordered by date descending."""
+        query = """
+            SELECT order_id, ordered_date, description, amount, currency,
+                   order_state, transaction_status, piid, user_id, email,
+                   country, line_items_json
+            FROM order_history
+            WHERE account_id = ?
+            ORDER BY ordered_date DESC;
+        """
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(query, (account_id,))
+            rows = cursor.fetchall()
+            results: list[OrderTransactionDTO] = []
+            for row in rows:
+                state_str = str(row["order_state"]).upper()
+                try:
+                    order_state = OrderState(state_str)
+                except ValueError:
+                    order_state = OrderState.UNKNOWN
+                results.append(
+                    OrderTransactionDTO(
+                        order_id=str(row["order_id"]),
+                        ordered_date=_parse_datetime(row["ordered_date"]) or datetime.now(UTC),
+                        description=str(row["description"]),
+                        amount=float(row["amount"]),
+                        currency=str(row["currency"]),
+                        order_state=order_state,
+                        transaction_status=int(row["transaction_status"]),
+                        piid=str(row["piid"]) if row["piid"] else None,
+                        user_id=str(row["user_id"]) if row["user_id"] else None,
+                        email=str(row["email"]) if row["email"] else None,
+                        country=str(row["country"]) if row["country"] else None,
+                        line_items=_deserialize_line_items(row["line_items_json"]),
+                    )
+                )
+            return results
+        finally:
+            cursor.close()

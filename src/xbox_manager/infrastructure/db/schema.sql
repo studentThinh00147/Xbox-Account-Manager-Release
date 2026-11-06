@@ -97,7 +97,32 @@ CREATE TABLE IF NOT EXISTS sync_account_errors (
 );
 
 -- ----------------------------------------------------------------------------
--- 4. HỆ THỐNG CHỈ MỤC TỐI ƯU HÓA HIỆU NĂNG (INDEXES)
+-- 4. BẢNG: order_history
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS order_history (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id              INTEGER NOT NULL,
+    order_id                TEXT NOT NULL,
+    ordered_date            TEXT NOT NULL,
+    description             TEXT NOT NULL,
+    amount                  REAL NOT NULL,
+    currency                TEXT NOT NULL,
+    order_state             TEXT NOT NULL,
+    transaction_status      INTEGER NOT NULL DEFAULT 0,
+    piid                    TEXT NULL,
+    user_id                 TEXT NULL,
+    email                   TEXT NULL,
+    country                 TEXT NULL,
+    line_items_json         TEXT NULL,
+    synced_at               TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+
+    CONSTRAINT uq_order_history_account_order UNIQUE (account_id, order_id),
+    CONSTRAINT fk_order_history_account_id FOREIGN KEY (account_id)
+        REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+-- ----------------------------------------------------------------------------
+-- 5. HỆ THỐNG CHỈ MỤC TỐI ƯU HÓA HIỆU NĂNG (INDEXES)
 -- ----------------------------------------------------------------------------
 CREATE INDEX IF NOT EXISTS idx_accounts_auth_state
 ON accounts(auth_state);
@@ -125,3 +150,9 @@ ON sync_account_errors(batch_id, account_id);
 
 CREATE INDEX IF NOT EXISTS idx_sync_account_errors_code
 ON sync_account_errors(error_code);
+
+CREATE INDEX IF NOT EXISTS idx_order_history_account_id
+ON order_history(account_id);
+
+CREATE INDEX IF NOT EXISTS idx_order_history_ordered_date
+ON order_history(ordered_date DESC);

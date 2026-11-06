@@ -54,7 +54,7 @@
 | 1.1 | Reverse luồng xác thực & Token Scope của MS Orders           | Trích xuất thành công session token phục vụ đọc lịch sử đơn hàng từ trang quản trị Microsoft.                                   |    4 – 5h    |
 | 1.2 | Xây dựng bộ lọc dữ liệu giao dịch (Giftcard, Robux, Nạp/Rút) | Phân loại chính xác các giao dịch làm tăng/giảm số dư, lọc riêng chi phí quy đổi coupon/giftcard kèm mốc thời gian (timestamp). |    3 – 4h    |
 | 1.3 | Cập nhật Cơ sở dữ liệu SQLite (`order_history`) & Services   | Lưu trữ lịch sử giao dịch liên kết chặt chẽ với tài khoản, hỗ trợ truy xuất nhanh.                                              |   2 – 2.5h   |
-| 1.4 | Thiết kế giao diện xem lịch sử giao dịch (Modal / Drawer)    | Người dùng bấm vào từng tài khoản có thể mở cửa sổ xem bảng lịch sử chi tiết và trực quan.                                      |   2 – 2.5h   |
+| 1.4 | Thiết kế giao diện xem lịch sử giao dịch (Modal)             | Nút `[Lịch sử]` tại cột Hành động từng dòng mở popup xem bảng chi tiết và trực quan.           |   2 – 2.5h   |
 |     | **Cộng Hạng mục 1**                                          |                                                                                                                                 | **11 – 14h** |
 
 ---

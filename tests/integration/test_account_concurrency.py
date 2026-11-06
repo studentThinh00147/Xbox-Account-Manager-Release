@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from xbox_manager.core.entities import Account, AccountCreateDTO, AccountUpdateDTO
+from xbox_manager.core.dto import AccountCreateDTO, AccountUpdateDTO
+from xbox_manager.core.entities import Account
 from xbox_manager.core.value_objects import BalanceSource, SyncStatus
 from xbox_manager.infrastructure.db.connection import create_connection
 from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
