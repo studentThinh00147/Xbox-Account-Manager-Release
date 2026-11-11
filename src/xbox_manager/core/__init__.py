@@ -8,6 +8,8 @@ from xbox_manager.core.dto import (
     AccountListItemDTO,
     AccountPageDTO,
     AccountUpdateDTO,
+    MailAccountCredential,
+    MailServerConfig,
 )
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
@@ -24,8 +26,12 @@ from xbox_manager.core.exceptions import (
     EncryptionError,
     InvalidBalancePayloadError,
     InvalidIdentifierError,
+    InvalidOtpError,
     InvalidPasswordError,
+    MailAuthError,
+    MailServerError,
     OperationCancelledError,
+    OtpTimeoutError,
     PersistenceError,
     RateLimitedError,
     RecordNotFoundError,
@@ -33,6 +39,7 @@ from xbox_manager.core.exceptions import (
     StepUpRequiredError,
     TokenExpiredError,
     UnsupportedBalanceError,
+    UnsupportedProofTypeError,
     ValidationError,
 )
 from xbox_manager.core.protocols import (
@@ -41,6 +48,8 @@ from xbox_manager.core.protocols import (
     AccountRepositoryProtocol,
     AccountWriterProtocol,
     BalanceSourceProtocol,
+    MailOtpProviderProtocol,
+    MailRepositoryProtocol,
     SecretStoreProtocol,
     SyncBatchRepositoryProtocol,
 )
@@ -84,8 +93,16 @@ __all__ = [
     "EncryptionError",
     "InvalidBalancePayloadError",
     "InvalidIdentifierError",
+    "InvalidOtpError",
     "InvalidPasswordError",
+    "MailAccountCredential",
+    "MailAuthError",
+    "MailOtpProviderProtocol",
+    "MailRepositoryProtocol",
+    "MailServerConfig",
+    "MailServerError",
     "OperationCancelledError",
+    "OtpTimeoutError",
     "PersistenceError",
     "RateLimitedError",
     "RecordNotFoundError",
@@ -99,6 +116,7 @@ __all__ = [
     "TokenExpiredError",
     "TriggerType",
     "UnsupportedBalanceError",
+    "UnsupportedProofTypeError",
     "ValidationError",
     "ViewState",
     "evaluate_view_state",

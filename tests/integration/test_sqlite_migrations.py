@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from xbox_manager.core.dto import MailAccountCredential
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import DatabaseCorruptedError
 from xbox_manager.core.value_objects import BatchStatus, TriggerType
@@ -17,6 +18,8 @@ from xbox_manager.infrastructure.db.migrations import (
     set_schema_version,
 )
 from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
+from xbox_manager.infrastructure.db.sqlite_mail_repo import SqliteMailRepository
+from xbox_manager.infrastructure.security.dpapi_store import DevFallbackSecretStore
 
 PASSWORD_COLUMN = "encrypted_password_blob"
 
@@ -71,11 +74,13 @@ class TestSqliteMigrations:
         assert "accounts" in tables
         assert "sync_batches" in tables
         assert "sync_account_errors" in tables
+        assert "mail_server_configs" in tables
+        assert "account_mail_credentials" in tables
         cursor.close()
         conn.close()
 
-    def test_target_schema_version_is_five(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 5
+    def test_target_schema_version_is_six(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 6
 
     def test_fresh_schema_contains_nullable_password_column(self) -> None:
         conn = sqlite3.connect(":memory:")
@@ -265,3 +270,102 @@ class TestVersionOneToVersionTwoMigration:
         count = conn.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
         assert count == 0
         conn.close()
+
+
+def _create_v5_database(path: Path) -> sqlite3.Connection:
+    connection = create_connection(path)
+    initialize_database(connection)
+    connection.executescript(
+        "DROP TABLE IF EXISTS account_mail_credentials;DROP TABLE IF EXISTS mail_server_configs;"
+    )
+    set_schema_version(connection, 5)
+    return connection
+
+
+def _table_names(conn: sqlite3.Connection) -> set[str]:
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        return {str(row[0]) for row in cursor.fetchall()}
+    finally:
+        cursor.close()
+
+
+def _index_names(conn: sqlite3.Connection) -> set[str]:
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='index';")
+        return {str(row[0]) for row in cursor.fetchall()}
+    finally:
+        cursor.close()
+
+
+@pytest.mark.integration
+class TestVersionFiveToVersionSixMigration:
+    """Verify the v5 to v6 mail schema upgrade without losing existing data."""
+
+    def test_upgrade_adds_mail_tables_and_preserves_accounts(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "legacy_v5.db"
+        connection = _create_v5_database(db_path)
+        assert get_schema_version(connection) == 5
+        assert "mail_server_configs" not in _table_names(connection)
+        repository = SqliteAccountRepository(connection)
+        account = repository.create(
+            Account(identifier="legacy.v5@outlook.com", display_name="Legacy")
+        )
+
+        initialize_database(connection)
+
+        assert get_schema_version(connection) == 6
+        assert {"mail_server_configs", "account_mail_credentials"} <= _table_names(connection)
+        preserved = repository.get_by_id(account.id)
+        assert preserved is not None
+        assert preserved.identifier == "legacy.v5@outlook.com"
+        assert preserved.display_name == "Legacy"
+        assert connection.execute("PRAGMA foreign_key_check;").fetchall() == []
+        connection.close()
+
+    def test_upgrade_creates_expected_indexes(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "indexes_v5.db"
+        connection = _create_v5_database(db_path)
+
+        initialize_database(connection)
+
+        indexes = _index_names(connection)
+        assert "idx_mail_server_configs_domain" in indexes
+        assert "idx_account_mail_credentials_mailbox" in indexes
+        connection.close()
+
+    def test_mail_credential_cascades_on_account_delete(
+        self, in_memory_db: sqlite3.Connection
+    ) -> None:
+        account_repository = SqliteAccountRepository(in_memory_db)
+        mail_repository = SqliteMailRepository(in_memory_db, DevFallbackSecretStore())
+        account = account_repository.create(Account(identifier="cascade@outlook.com"))
+        assert account.id is not None
+        mail_repository.save_credential(
+            MailAccountCredential(
+                account_id=account.id,
+                mailbox_address="cascade@example.test",
+                password="MailboxPass123",
+            )
+        )
+
+        account_repository.delete(account.id)
+
+        count = in_memory_db.execute(
+            "SELECT COUNT(*) FROM account_mail_credentials WHERE account_id = ?;",
+            (account.id,),
+        ).fetchone()[0]
+        assert count == 0
+
+    def test_repeated_upgrade_is_idempotent(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "idempotent_v5.db"
+        connection = _create_v5_database(db_path)
+
+        initialize_database(connection)
+        initialize_database(connection)
+
+        assert get_schema_version(connection) == 6
+        assert "mail_server_configs" in _table_names(connection)
+        connection.close()

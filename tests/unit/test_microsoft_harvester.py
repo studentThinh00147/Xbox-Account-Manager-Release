@@ -33,9 +33,25 @@ class FakeLocator:
         self.page = page
         self.selector = selector
 
+    @property
+    def first(self) -> "FakeLocator":
+        return self
+
     async def is_visible(self) -> bool:
         """Return whether any configured visible fragment matches the selector."""
         return self.page.selector_is_visible(self.selector)
+
+    async def count(self) -> int:
+        return 1 if await self.is_visible() else 0
+
+    async def click(self) -> None:
+        await self.page.click(self.selector)
+
+    async def fill(self, value: str) -> None:
+        await self.page.fill(self.selector, value)
+
+    async def inner_text(self) -> str:
+        return self.page.inner_text_map.get(self.selector, "")
 
 
 class FakePage:
@@ -51,6 +67,7 @@ class FakePage:
         self.url = url
         self.goto_error = goto_error
         self.kmsi_redirect: str | None = None
+        self.inner_text_map: dict[str, str] = {}
         self.actions: list[tuple[str, str]] = []
         self.fill_lengths: list[int] = []
         self.closed = False

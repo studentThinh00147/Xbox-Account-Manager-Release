@@ -10,7 +10,40 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 5
+TARGET_SCHEMA_VERSION = 6
+
+MAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS mail_server_configs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        domain TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        mail_host TEXT NOT NULL,
+        port INTEGER NOT NULL DEFAULT 993 CHECK (port BETWEEN 1 AND 65535),
+        use_ssl INTEGER NOT NULL DEFAULT 1 CHECK (use_ssl = 1),
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS account_mail_credentials (
+        account_id INTEGER PRIMARY KEY,
+        mailbox_address TEXT NOT NULL COLLATE NOCASE,
+        encrypted_mail_password_blob BLOB NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        CONSTRAINT fk_mail_credentials_account_id FOREIGN KEY (account_id)
+            REFERENCES accounts(id) ON DELETE CASCADE
+    );
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_mail_server_configs_domain
+    ON mail_server_configs(domain);
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_account_mail_credentials_mailbox
+    ON account_mail_credentials(mailbox_address);
+    """,
+)
 
 
 def get_schema_version(conn: sqlite3.Connection) -> int:
@@ -234,13 +267,31 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 ON order_history(ordered_date DESC);
                 """
             )
-            cursor.execute(f"PRAGMA user_version = {TARGET_SCHEMA_VERSION};")
+            cursor.execute("PRAGMA user_version = 5;")
             conn.commit()
         except sqlite3.Error as exc:
             with contextlib.suppress(sqlite3.Error):
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to upgrade database schema from version 4 to version 5",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 5:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            for statement in MAIL_SCHEMA_STATEMENTS:
+                cursor.execute(statement)
+            cursor.execute("PRAGMA user_version = 6;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 5 to version 6",
                 safe_details=str(exc),
             ) from exc
         finally:

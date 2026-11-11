@@ -156,3 +156,37 @@ ON order_history(account_id);
 
 CREATE INDEX IF NOT EXISTS idx_order_history_ordered_date
 ON order_history(ordered_date DESC);
+-- ----------------------------------------------------------------------------
+-- 6. BẢNG: mail_server_configs
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS mail_server_configs (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain                  TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    mail_host               TEXT NOT NULL,
+    port                    INTEGER NOT NULL DEFAULT 993 CHECK (port BETWEEN 1 AND 65535),
+    use_ssl                 INTEGER NOT NULL DEFAULT 1 CHECK (use_ssl = 1),
+    enabled                 INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+-- ----------------------------------------------------------------------------
+-- 7. BẢNG: account_mail_credentials
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS account_mail_credentials (
+    account_id                  INTEGER PRIMARY KEY,
+    mailbox_address             TEXT NOT NULL COLLATE NOCASE,
+    encrypted_mail_password_blob BLOB NOT NULL,
+    updated_at                  TEXT NOT NULL DEFAULT (
+        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+    ),
+
+    CONSTRAINT fk_mail_credentials_account_id FOREIGN KEY (account_id)
+        REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_server_configs_domain
+ON mail_server_configs(domain);
+
+CREATE INDEX IF NOT EXISTS idx_account_mail_credentials_mailbox
+ON account_mail_credentials(mailbox_address);

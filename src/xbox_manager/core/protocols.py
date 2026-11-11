@@ -11,6 +11,8 @@ from xbox_manager.core.dto import (
     AccountBalanceUpdateDTO,
     AccountFilterDTO,
     AccountListItemDTO,
+    MailAccountCredential,
+    MailServerConfig,
     OrderTransactionDTO,
 )
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
@@ -205,7 +207,53 @@ class BalanceSourceProtocol(Protocol):
 
 
 @runtime_checkable
+class MailOtpProviderProtocol(Protocol):
+    """Port for retrieving an email OTP for a pending Microsoft challenge."""
+
+    async def fetch_otp(
+        self,
+        credential: MailAccountCredential,
+        requested_at: datetime,
+        timeout_seconds: float = 30.0,
+    ) -> str | None: ...
+
+
+@runtime_checkable
 class SessionHarvesterProtocol(Protocol):
-    async def harvest_session(self, identifier: str, password: str) -> dict[str, str]: ...
+    async def harvest_session(
+        self,
+        identifier: str,
+        password: str,
+        recovery_email: str | None = None,
+        otp_credential: MailAccountCredential | None = None,
+        otp_provider: MailOtpProviderProtocol | None = None,
+    ) -> dict[str, str]: ...
 
     async def close(self) -> None: ...
+
+
+@runtime_checkable
+class MailRepositoryProtocol(Protocol):
+    """Port for mail server configuration and encrypted mailbox credential storage."""
+
+    def upsert_server_config(self, config: MailServerConfig) -> MailServerConfig: ...
+
+    def get_server_config_by_domain(self, domain: str) -> MailServerConfig | None: ...
+
+    def resolve_server_config(self, mailbox_address: str) -> MailServerConfig: ...
+
+    def list_server_configs(self, enabled_only: bool = True) -> list[MailServerConfig]: ...
+
+    def delete_server_config(self, config_id: int) -> bool: ...
+
+    def save_credential(self, credential: MailAccountCredential) -> MailAccountCredential: ...
+
+    def get_credential(self, account_id: int) -> MailAccountCredential | None: ...
+
+    def get_credential_by_mailbox(self, mailbox_address: str) -> MailAccountCredential | None: ...
+
+    def list_credentials(self) -> list[MailAccountCredential]: ...
+
+    def get_mailbox_password(self, account_id: int) -> str | None: ...
+
+    def delete_credential(self, account_id: int) -> bool: ...

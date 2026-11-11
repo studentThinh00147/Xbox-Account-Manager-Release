@@ -1,21 +1,30 @@
 """Patchright based Microsoft session harvesting."""
 
 import asyncio
+import contextlib
 import logging
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from patchright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 
+from xbox_manager.core.dto import MailAccountCredential
 from xbox_manager.core.exceptions import (
     AccountRestrictedError,
     AuthenticationError,
     BalanceApiUnavailableError,
+    InvalidOtpError,
+    MailAuthError,
+    MailServerError,
+    OperationCancelledError,
+    OtpTimeoutError,
     StepUpRequiredError,
+    UnsupportedProofTypeError,
 )
-from xbox_manager.core.protocols import SessionHarvesterProtocol
+from xbox_manager.core.protocols import MailOtpProviderProtocol, SessionHarvesterProtocol
 from xbox_manager.infrastructure.microsoft.cookie_gate import CookieAuthenticityGate
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
 from xbox_manager.infrastructure.microsoft.transport import DEFAULT_CHROME_USER_AGENT
@@ -89,6 +98,9 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
         max_concurrent_sessions: int = 3,
         locale: str | None = "en-US",
         timezone_id: str | None = None,
+        recovery_email: str | None = None,
+        otp_credential: MailAccountCredential | None = None,
+        otp_provider: MailOtpProviderProtocol | None = None,
     ) -> None:
         self._headless = headless
         self._navigation_timeout_ms = navigation_timeout_ms
@@ -96,6 +108,9 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
         self._semaphore = asyncio.Semaphore(max_concurrent_sessions)
         self._locale = locale
         self._timezone_id = timezone_id
+        self._recovery_email = recovery_email
+        self._otp_credential = otp_credential
+        self._otp_provider = otp_provider
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._lock = asyncio.Lock()
@@ -149,7 +164,17 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
             context_options["timezone_id"] = self._timezone_id
         return await browser.new_context(**context_options)
 
-    async def harvest_session(self, identifier: str, password: str) -> dict[str, str]:
+    async def harvest_session(
+        self,
+        identifier: str,
+        password: str,
+        recovery_email: str | None = None,
+        otp_credential: MailAccountCredential | None = None,
+        otp_provider: MailOtpProviderProtocol | None = None,
+    ) -> dict[str, str]:
+        effective_recovery_email = recovery_email or self._recovery_email
+        effective_otp_credential = otp_credential or self._otp_credential
+        effective_otp_provider = otp_provider or self._otp_provider
         async with self._semaphore:
             browser = await self._ensure_browser()
             context = await self._create_context(browser)
@@ -160,13 +185,24 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                 await page.goto(LOGIN_START_URL, wait_until="domcontentloaded")
                 await self._fill_identifier(page, identifier)
                 await self._fill_password(page, password)
-                await self._handle_post_login_state(page)
+                await self._handle_post_login_state(
+                    page,
+                    recovery_email=effective_recovery_email,
+                    otp_credential=effective_otp_credential,
+                    otp_provider=effective_otp_provider,
+                )
                 return await self._extract_cookies(context)
             except (
                 AuthenticationError,
                 AccountRestrictedError,
                 BalanceApiUnavailableError,
+                InvalidOtpError,
+                MailAuthError,
+                MailServerError,
+                OperationCancelledError,
+                OtpTimeoutError,
                 StepUpRequiredError,
+                UnsupportedProofTypeError,
             ):
                 raise
             except Exception as error:
@@ -192,6 +228,8 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
 
     async def _fill_password(self, page: Page, password: str) -> None:
         password_selector = "input[type='password'], input[name='passwd']"
+        use_pwd_selector = "[aria-label='Use your password'], :text('Use your password')"
+        show_more_selector = "button:has-text('Show more options')"
         deadline = asyncio.get_running_loop().time() + self._navigation_timeout_ms / 1000
         while asyncio.get_running_loop().time() < deadline:
             category = MicrosoftUrlClassifier.classify(page.url)
@@ -207,23 +245,41 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                 raise StepUpRequiredError("Yêu cầu giải mã Arkose CAPTCHA.")
             if await page.locator("#serviceAbuse, #idDiv_SAError_Title").is_visible():
                 raise AccountRestrictedError("Tài khoản bị tạm khóa do vi phạm hoặc bất thường.")
+            use_pwd_locator = page.locator(use_pwd_selector).first
+            if await use_pwd_locator.is_visible():
+                await self._jitter.apply_jitter(JitterStage.NAVIGATION)
+                await use_pwd_locator.click()
+                await page.wait_for_timeout(500)
+                continue
+            show_more_locator = page.locator(show_more_selector).first
+            if await show_more_locator.is_visible():
+                await self._jitter.apply_jitter(JitterStage.NAVIGATION)
+                await show_more_locator.click()
+                await page.wait_for_timeout(500)
+                continue
             if await page.locator(password_selector).is_visible():
                 await self._jitter.apply_jitter(JitterStage.FORM_FILL)
                 await page.fill(password_selector, password)
                 await self._jitter.apply_jitter(JitterStage.NAVIGATION)
                 await page.click("input[type='submit'], button[type='submit'], #idSIButton9")
+                await page.wait_for_timeout(1000)
                 return
             await page.wait_for_timeout(250)
         raise BalanceApiUnavailableError("Quá thời gian phản hồi khi kiểm tra tài khoản.")
 
-    async def _handle_post_login_state(self, page: Page) -> None:
+    async def _handle_post_login_state(
+        self,
+        page: Page,
+        recovery_email: str | None = None,
+        otp_credential: MailAccountCredential | None = None,
+        otp_provider: MailOtpProviderProtocol | None = None,
+    ) -> None:
         deadline = asyncio.get_running_loop().time() + self._navigation_timeout_ms / 1000
+        remaining_2fa_attempts = 2
         while asyncio.get_running_loop().time() < deadline:
             category = MicrosoftUrlClassifier.classify(page.url)
             if category == MicrosoftUrlCategory.OAUTH_DESKTOP_SUCCESS:
                 return
-            if category == MicrosoftUrlCategory.STEP_UP_CHALLENGE:
-                raise StepUpRequiredError("Tài khoản yêu cầu xác thực 2 lớp (2FA/OTP).")
             if category == MicrosoftUrlCategory.ACCOUNT_RESTRICTED:
                 raise AccountRestrictedError("Tài khoản bị khóa hoặc cần xác minh danh tính.")
             if await page.locator("#usernameError").is_visible():
@@ -232,11 +288,6 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                 raise AuthenticationError("Sai tên đăng nhập hoặc mật khẩu.")
             if await page.locator("#serviceAbuse, #idDiv_SAError_Title").is_visible():
                 raise AccountRestrictedError("Tài khoản bị tạm khóa do vi phạm hoặc bất thường.")
-            if await page.locator(
-                "#idDiv_SAOTCS_Title, #idTxtBx_SAOTCS_ProofConfirmation, "
-                "[id*='SAOTCS'], [id*='MFA']"
-            ).is_visible():
-                raise StepUpRequiredError("Tài khoản yêu cầu xác thực 2 lớp (2FA/OTP).")
             if await page.locator(
                 "iframe[src*='arkoselabs'], iframe[src*='arkose'], #enforcementFrame"
             ).is_visible():
@@ -248,8 +299,205 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                 if MicrosoftUrlClassifier.is_oauth_desktop_redirect(page.url):
                     return
                 continue
+            if await self._is_2fa_challenge_visible(page, category):
+                if otp_provider is None or otp_credential is None:
+                    raise StepUpRequiredError("Tài khoản yêu cầu xác thực 2 lớp (2FA/OTP).")
+                if remaining_2fa_attempts <= 0:
+                    raise StepUpRequiredError("Vượt quá số lần thử xác thực 2FA (tối đa 2 lần).")
+                remaining_2fa_attempts -= 1
+                await self._handle_2fa_challenge(
+                    page,
+                    recovery_email=recovery_email,
+                    otp_credential=otp_credential,
+                    otp_provider=otp_provider,
+                )
+                deadline = asyncio.get_running_loop().time() + self._navigation_timeout_ms / 1000
+                continue
             await page.wait_for_timeout(250)
         raise BalanceApiUnavailableError("Quá thời gian chờ Microsoft hoàn tất đăng nhập.")
+
+    async def _is_2fa_challenge_visible(self, page: Page, category: MicrosoftUrlCategory) -> bool:
+        if category == MicrosoftUrlCategory.STEP_UP_CHALLENGE:
+            return True
+        selectors = [
+            "#idDiv_SAOTCS_Title",
+            "#idTxtBx_SAOTCS_ProofConfirmation",
+            "[id*='SAOTCS']",
+            "[id*='MFA']",
+            "[data-testid='tile']",
+            "#proof-confirmation-email-input",
+            "[data-testid='proof-confirmation-email-input']",
+            "#codeEntry-0",
+            "[data-testid='codeEntry']",
+            "floatingLabelInput9",
+            "input[name='otc']",
+            ":text('Almost there')",
+            ":text('Verify your email')",
+            ":text('Enter the code')",
+            ":text('Enter your code')",
+        ]
+        for sel in selectors:
+            try:
+                locator = page.locator(sel)
+                target = locator.first if hasattr(locator, "first") else locator
+                if await target.is_visible():
+                    return True
+            except Exception:
+                continue
+        return False
+
+    async def _handle_2fa_challenge(
+        self,
+        page: Page,
+        recovery_email: str | None,
+        otp_credential: MailAccountCredential,
+        otp_provider: MailOtpProviderProtocol,
+    ) -> None:
+        await self._validate_proof_type(page)
+        send_code_tile = (
+            "[data-testid='tile']:has-text('Send a code to'), [aria-label*='Send a code to']"
+        )
+        send_code_locator = page.locator(send_code_tile).first
+        if await send_code_locator.is_visible():
+            await self._jitter.apply_jitter(JitterStage.NAVIGATION)
+            await send_code_locator.click()
+            await page.wait_for_timeout(1000)
+        proof_input_selector = (
+            "#proof-confirmation-email-input, [data-testid='proof-confirmation-email-input'] input"
+        )
+        if hasattr(page, "wait_for_selector") and callable(page.wait_for_selector):
+            with contextlib.suppress(Exception):
+                await page.wait_for_selector(
+                    f"{proof_input_selector}, #codeEntry-0, input#floatingLabelInput9",
+                    state="visible",
+                    timeout=5000,
+                )
+        proof_input_locator = page.locator(proof_input_selector).first
+        requested_at = datetime.now(UTC)
+        if await proof_input_locator.is_visible():
+            email_to_fill = recovery_email or otp_credential.mailbox_address
+            await self._jitter.apply_jitter(JitterStage.FORM_FILL)
+            await proof_input_locator.fill(email_to_fill)
+            requested_at = datetime.now(UTC)
+            await self._jitter.apply_jitter(JitterStage.NAVIGATION)
+            send_code_btn = (
+                "button[type='submit'][data-testid='primaryButton'], button:has-text('Send code')"
+            )
+            await page.locator(send_code_btn).first.click()
+            if hasattr(page, "wait_for_selector") and callable(page.wait_for_selector):
+                with contextlib.suppress(Exception):
+                    await page.wait_for_selector(
+                        "#codeEntry-0, input#floatingLabelInput9",
+                        state="visible",
+                        timeout=5000,
+                    )
+            await page.wait_for_timeout(1000)
+        otp = await otp_provider.fetch_otp(otp_credential, requested_at, timeout_seconds=30.0)
+        if otp is None:
+            raise OtpTimeoutError("Quá thời gian nhận mã OTP từ hòm thư phụ.")
+        await self._inject_otp(page, otp)
+        await self._check_otp_errors(page)
+
+    async def _validate_proof_type(self, page: Page) -> None:
+        eval_script = (
+            "() => window.ServerData || (window.$Config && window.$Config.ServerData) || null"
+        )
+        if hasattr(page, "evaluate") and callable(page.evaluate):
+            try:
+                server_data = await page.evaluate(eval_script)
+                if isinstance(server_data, dict):
+                    proofs = server_data.get("arrUserProofs")
+                    if isinstance(proofs, list) and proofs:
+                        has_email_proof = any(
+                            isinstance(p, dict)
+                            and (p.get("type") == 1 or "@" in str(p.get("display", "")))
+                            for p in proofs
+                        )
+                        if not has_email_proof:
+                            raise UnsupportedProofTypeError(
+                                "Tài khoản yêu cầu xác thực không hỗ trợ qua email (SMS/App)."
+                            )
+            except UnsupportedProofTypeError:
+                raise
+            except Exception:
+                pass
+        unsupported_tile = (
+            "[data-testid='tile']:has-text('Text'), "
+            "[data-testid='tile']:has-text('App'), "
+            "[aria-label*='Text'], "
+            "[aria-label*='App']"
+        )
+        email_tile = (
+            "[data-testid='tile']:has-text('Send a code to'), "
+            "[aria-label*='Send a code to'], "
+            "[data-testid='tile']:has-text('@')"
+        )
+        if (
+            await page.locator(unsupported_tile).is_visible()
+            and not await page.locator(email_tile).is_visible()
+        ):
+            raise UnsupportedProofTypeError(
+                "Tài khoản yêu cầu xác thực không hỗ trợ qua email (SMS/App)."
+            )
+
+    async def _inject_otp(self, page: Page, otp: str) -> None:
+        clean_otp = otp.strip()
+        code_box_0 = "#codeEntry-0"
+        if await page.locator(code_box_0).is_visible():
+            for i, digit in enumerate(clean_otp[:6]):
+                box_selector = f"#codeEntry-{i}"
+                await page.fill(box_selector, digit)
+                await page.wait_for_timeout(50)
+            await page.wait_for_timeout(1000)
+            return
+        single_input = (
+            "input#floatingLabelInput9, "
+            "input[name='otc']:not([type='hidden']), "
+            "input.fui-Input__input"
+        )
+        single_input_locator = page.locator(single_input).first
+        if await single_input_locator.is_visible():
+            await self._jitter.apply_jitter(JitterStage.FORM_FILL)
+            await single_input_locator.fill(clean_otp)
+            await self._jitter.apply_jitter(JitterStage.NAVIGATION)
+            next_btn = "button[type='submit'][data-testid='primaryButton'], button:has-text('Next')"
+            next_locator = page.locator(next_btn).first
+            if await next_locator.is_visible():
+                await next_locator.click()
+            await page.wait_for_timeout(1000)
+            return
+        raise BalanceApiUnavailableError("Không tìm thấy ô nhập mã OTP.")
+
+    async def _check_otp_errors(self, page: Page) -> None:
+        eval_script = (
+            "() => window.ServerData || (window.$Config && window.$Config.ServerData) || null"
+        )
+        if hasattr(page, "evaluate") and callable(page.evaluate):
+            try:
+                server_data = await page.evaluate(eval_script)
+                if isinstance(server_data, dict):
+                    error_code = str(server_data.get("sErrorCode") or "")
+                    if error_code == "8004348F":
+                        raise InvalidOtpError("Mã OTP không chính xác hoặc đã hết hạn.")
+            except InvalidOtpError:
+                raise
+            except Exception:
+                pass
+        alert_selector = "[data-testid='messageContainer'], div[role='alert'], .fui-MessageBarBody"
+        if await page.locator(alert_selector).is_visible():
+            alert_text = ""
+            if hasattr(page, "inner_text") and callable(page.inner_text):
+                try:
+                    alert_text = await page.inner_text(alert_selector)
+                except Exception:
+                    alert_text = ""
+            if not alert_text:
+                alert_text = "code error"
+            if any(
+                term in alert_text.lower()
+                for term in ["code", "try again", "didn't work", "did not work"]
+            ):
+                raise InvalidOtpError(f"Mã OTP không chính xác: {alert_text.strip()}")
 
     async def _extract_cookies(self, context: BrowserContext) -> dict[str, str]:
         cookies: dict[str, str] = {}
