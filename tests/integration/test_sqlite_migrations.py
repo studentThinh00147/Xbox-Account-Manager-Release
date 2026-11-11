@@ -79,8 +79,8 @@ class TestSqliteMigrations:
         cursor.close()
         conn.close()
 
-    def test_target_schema_version_is_six(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 6
+    def test_target_schema_version_is_seven(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 7
 
     def test_fresh_schema_contains_nullable_password_column(self) -> None:
         conn = sqlite3.connect(":memory:")
@@ -88,6 +88,7 @@ class TestSqliteMigrations:
         initialize_database(conn)
 
         assert PASSWORD_COLUMN in _account_columns(conn)
+        assert {"last_error_code", "last_error_message"} <= _account_columns(conn)
 
         cursor = conn.cursor()
         cursor.execute("PRAGMA table_info(accounts);")
@@ -316,7 +317,7 @@ class TestVersionFiveToVersionSixMigration:
 
         initialize_database(connection)
 
-        assert get_schema_version(connection) == 6
+        assert get_schema_version(connection) == 7
         assert {"mail_server_configs", "account_mail_credentials"} <= _table_names(connection)
         preserved = repository.get_by_id(account.id)
         assert preserved is not None
@@ -366,6 +367,6 @@ class TestVersionFiveToVersionSixMigration:
         initialize_database(connection)
         initialize_database(connection)
 
-        assert get_schema_version(connection) == 6
+        assert get_schema_version(connection) == 7
         assert "mail_server_configs" in _table_names(connection)
         connection.close()

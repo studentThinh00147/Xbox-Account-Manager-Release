@@ -42,7 +42,7 @@ def test_account_table_projects_seven_distinct_columns(qtbot: QtBot) -> None:
     assert model.data(model.index(0, 2)) == "Player"
     assert model.data(model.index(0, 3)) == "US"
     assert model.data(model.index(0, 4)) == "125.50 USD"
-    assert model.data(model.index(0, 5)) == "Mới"
+    assert model.data(model.index(0, 5)) == "TỐT"
     assert model.data(model.index(0, 5), Qt.ItemDataRole.ForegroundRole) is not None
     assert model.data(model.index(0, 6)) == ""
 
@@ -84,7 +84,7 @@ def test_account_table_projects_error_state(qtbot: QtBot) -> None:
     model = AccountTableModel()
     model.set_items([make_item(last_sync_status=SyncStatus.FAILED)])
 
-    assert model.data(model.index(0, 5)) == "Lỗi"
+    assert model.data(model.index(0, 5)) == "LỖI"
     assert model.data(model.index(0, 5), Qt.ItemDataRole.ToolTipRole)
     assert model.item_at(0).view_state == ViewState.ERROR
 
@@ -131,7 +131,7 @@ def test_account_table_mark_syncing_switches_view_state_and_emits_data_changed(
     assert model.item_at(2).view_state == ViewState.SYNCING
     assert model.item_at(0).last_sync_status == SyncStatus.SYNCING
     assert model.item_at(1).view_state != ViewState.SYNCING
-    assert model.data(model.index(0, 5)) == "Đang đồng bộ"
+    assert model.data(model.index(0, 5)) == "ĐANG CHECK"
     assert emitted == [
         (
             0,

@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     balance_updated_at      TEXT NULL,
     balance_source          TEXT NULL,
     last_sync_status        TEXT NOT NULL DEFAULT 'IDLE',
+    last_error_code         TEXT NULL,
+    last_error_message      TEXT NULL,
     created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 

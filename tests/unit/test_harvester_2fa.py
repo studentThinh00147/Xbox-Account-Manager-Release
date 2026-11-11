@@ -10,6 +10,7 @@ from xbox_manager.core.dto import MailAccountCredential
 from xbox_manager.core.exceptions import (
     InvalidOtpError,
     OtpTimeoutError,
+    RateLimitedError,
     StepUpRequiredError,
     UnsupportedProofTypeError,
 )
@@ -97,7 +98,7 @@ class FakePage:
             if "proof-confirmation-email-input" in self.visible_fragments:
                 self.visible_fragments.discard("proof-confirmation-email-input")
                 self.visible_fragments.add("codeEntry-0")
-        elif "Next" in selector:
+        elif "Next" in selector or "iVerifyCodeAction" in selector:
             self.url = REDIRECT_URL
         elif selector == "#idSIButton9" and hasattr(self, "kmsi_redirect"):
             self.url = self.kmsi_redirect
@@ -186,6 +187,17 @@ class MockMailOtpProvider(MailOtpProviderProtocol):
         timeout_seconds: float = 30.0,
     ) -> str | None:
         self.fetch_calls.append((credential, requested_at, timeout_seconds))
+        return self.otp_to_return
+
+    async def fetch_otp_or_raise(
+        self,
+        credential: MailAccountCredential,
+        requested_at: datetime,
+        timeout_seconds: float = 30.0,
+    ) -> str:
+        self.fetch_calls.append((credential, requested_at, timeout_seconds))
+        if self.otp_to_return is None:
+            raise OtpTimeoutError("No OTP received")
         return self.otp_to_return
 
 
@@ -401,3 +413,43 @@ class TestHarvester2faAutomation:
 
         with pytest.raises(StepUpRequiredError):
             asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+
+    def test_smart_lockout_rate_limit_raises_rate_limited_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        visible = {"loginfmt", "passwd", "passwordError"}
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.inner_text_map["#passwordError"] = (
+            "You have tried to sign in too many times with an incorrect account or password."
+        )
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        with pytest.raises(RateLimitedError, match="Smart Lockout"):
+            asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+
+    def test_legacy_2fa_options_flow_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        visible = {"loginfmt", "passwd", "iProofOptions", "iProofEmail", "iOttText", "idSIButton9"}
+        _page, _ = _setup_harvester_test(monkeypatch, visible)
+
+        provider = MockMailOtpProvider(otp_to_return="718293")
+        credential = MailAccountCredential(
+            account_id=1,
+            mailbox_address="recovery@example.com",
+            password="MailPassword123",
+        )
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+            otp_credential=credential,
+            otp_provider=provider,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"

@@ -9,10 +9,14 @@ from xbox_manager.core.circuit_breaker import AccountCircuitBreaker
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccessDeniedError,
+    AccountRestrictedError,
     AuthenticationError,
     BalanceApiUnavailableError,
+    OtpTimeoutError,
     RateLimitedError,
     RecordNotFoundError,
+    StepUpRequiredError,
+    UnsupportedProofTypeError,
 )
 from xbox_manager.core.protocols import (
     BalanceCheckRepositoryProtocol,
@@ -70,6 +74,21 @@ class BalanceCheckService:
     ) -> Account:
         self._circuit_breaker.record_failure(account.identifier)
         account.last_sync_status = SyncStatus.FAILED
+        if isinstance(error, RateLimitedError):
+            account.last_error_code = "IP_RATE_LIMITED"
+            account.last_error_message = "Bị giới hạn tần suất từ IP này (Smart Lockout)."
+        elif isinstance(error, AccountRestrictedError):
+            account.last_error_code = "ACCOUNT_LOCKED"
+            account.last_error_message = "Tài khoản bị Microsoft khóa (/recover hoặc /abuse)."
+        elif isinstance(error, (StepUpRequiredError, OtpTimeoutError, UnsupportedProofTypeError)):
+            account.last_error_code = "REQUIRES_2FA"
+            account.last_error_message = "Yêu cầu xác thực 2 lớp (2FA/OTP)."
+        elif isinstance(error, AuthenticationError):
+            account.last_error_code = "INVALID_CREDENTIALS"
+            account.last_error_message = "Mật khẩu Microsoft không chính xác."
+        else:
+            account.last_error_code = type(error).__name__
+            account.last_error_message = str(error)
         if account.id is not None and failures is not None:
             failures.append((account.id, error))
         if write_through:
@@ -120,6 +139,8 @@ class BalanceCheckService:
         account.balance_updated_at = datetime.now(UTC)
         account.balance_source = source
         account.last_sync_status = SyncStatus.SUCCESS
+        account.last_error_code = None
+        account.last_error_message = None
         if write_through:
             self._repo.update(account)
         return account

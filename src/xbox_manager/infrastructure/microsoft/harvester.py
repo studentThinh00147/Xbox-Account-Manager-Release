@@ -21,6 +21,7 @@ from xbox_manager.core.exceptions import (
     MailServerError,
     OperationCancelledError,
     OtpTimeoutError,
+    RateLimitedError,
     StepUpRequiredError,
     UnsupportedProofTypeError,
 )
@@ -201,6 +202,7 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                 MailServerError,
                 OperationCancelledError,
                 OtpTimeoutError,
+                RateLimitedError,
                 StepUpRequiredError,
                 UnsupportedProofTypeError,
             ):
@@ -237,6 +239,11 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                 raise AccountRestrictedError("Tài khoản bị khóa hoặc cần xác minh danh tính.")
             if category == MicrosoftUrlCategory.STEP_UP_CHALLENGE:
                 raise StepUpRequiredError("Tài khoản yêu cầu xác thực bổ sung.")
+            if await self._check_rate_limit_error(page):
+                raise RateLimitedError(
+                    "Bị giới hạn tần suất đăng nhập từ IP này (Smart Lockout). "
+                    "Vui lòng thử lại sau."
+                )
             if await page.locator("#usernameError").is_visible():
                 raise AuthenticationError("Tài khoản Microsoft không tồn tại.")
             if await page.locator(
@@ -282,9 +289,14 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
                 return
             if category == MicrosoftUrlCategory.ACCOUNT_RESTRICTED:
                 raise AccountRestrictedError("Tài khoản bị khóa hoặc cần xác minh danh tính.")
+            if await self._check_rate_limit_error(page):
+                raise RateLimitedError(
+                    "Bị giới hạn tần suất đăng nhập từ IP này (Smart Lockout). "
+                    "Vui lòng thử lại sau."
+                )
             if await page.locator("#usernameError").is_visible():
                 raise AuthenticationError("Tài khoản Microsoft không tồn tại.")
-            if await page.locator("#passwordError").is_visible():
+            if await self._check_password_error(page):
                 raise AuthenticationError("Sai tên đăng nhập hoặc mật khẩu.")
             if await page.locator("#serviceAbuse, #idDiv_SAError_Title").is_visible():
                 raise AccountRestrictedError("Tài khoản bị tạm khóa do vi phạm hoặc bất thường.")
@@ -316,6 +328,40 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
             await page.wait_for_timeout(250)
         raise BalanceApiUnavailableError("Quá thời gian chờ Microsoft hoàn tất đăng nhập.")
 
+    async def _check_password_error(self, page: Page) -> bool:
+        selectors = (
+            "#passwordError",
+            ".fui-Field__validationMessage",
+            "[id*='__validationMessage']",
+        )
+        for selector in selectors:
+            locator = page.locator(selector)
+            if not await locator.is_visible():
+                continue
+            if selector == "#passwordError":
+                return True
+            try:
+                message = (await locator.inner_text()).lower()
+            except Exception:
+                message = ""
+            if "password is incorrect" in message or "incorrect password" in message:
+                return True
+        return False
+
+    async def _check_rate_limit_error(self, page: Page) -> bool:
+        terms = ("too many times", "incorrect account or password", "tried too many times")
+        for selector in ("#passwordError", "#usernameError"):
+            locator = page.locator(selector)
+            if not await locator.is_visible():
+                continue
+            try:
+                message = (await locator.inner_text()).lower()
+            except Exception:
+                message = ""
+            if any(term in message for term in terms):
+                return True
+        return False
+
     async def _is_2fa_challenge_visible(self, page: Page, category: MicrosoftUrlCategory) -> bool:
         if category == MicrosoftUrlCategory.STEP_UP_CHALLENGE:
             return True
@@ -329,6 +375,9 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
             "[data-testid='proof-confirmation-email-input']",
             "#codeEntry-0",
             "[data-testid='codeEntry']",
+            "#iProofOptions",
+            "#iProofEmail",
+            "#iOttText",
             "floatingLabelInput9",
             "input[name='otc']",
             ":text('Almost there')",
@@ -353,6 +402,14 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
         otp_credential: MailAccountCredential,
         otp_provider: MailOtpProviderProtocol,
     ) -> None:
+        if await page.locator("#iProofOptions").is_visible():
+            await self._handle_legacy_2fa(
+                page,
+                recovery_email=recovery_email,
+                otp_credential=otp_credential,
+                otp_provider=otp_provider,
+            )
+            return
         await self._validate_proof_type(page)
         send_code_tile = (
             "[data-testid='tile']:has-text('Send a code to'), [aria-label*='Send a code to']"
@@ -397,6 +454,85 @@ class PatchrightSessionHarvester(SessionHarvesterProtocol):
             raise OtpTimeoutError("Quá thời gian nhận mã OTP từ hòm thư phụ.")
         await self._inject_otp(page, otp)
         await self._check_otp_errors(page)
+
+    async def _handle_legacy_2fa(
+        self,
+        page: Page,
+        recovery_email: str | None,
+        otp_credential: MailAccountCredential,
+        otp_provider: MailOtpProviderProtocol,
+    ) -> None:
+        try:
+            selected = await page.evaluate(
+                """() => {
+                    const root = document.querySelector('#iProofOptions');
+                    if (!root) return false;
+                    if (root.tagName === 'SELECT') {
+                        const choices = [...root.options];
+                        const choice = choices.find(x => x.textContent.includes('@')) || choices[0];
+                        if (!choice) return false;
+                        root.value = choice.value;
+                        root.dispatchEvent(new Event('change', { bubbles: true }));
+                        return true;
+                    }
+                    const candidates = [
+                        ...root.querySelectorAll('option, input, button, label, a')
+                    ];
+                    const email = candidates.find(x =>
+                        (x.innerText || x.textContent || x.value || '').includes('@')
+                    );
+                    const choice = email || candidates[0];
+                    if (!choice) return false;
+                    choice.click();
+                    return true;
+                }"""
+            )
+        except Exception:
+            selected = False
+        try:
+            if selected is not True:
+                email_option = page.locator("#iProofOptions :text('@')").first
+                if await email_option.is_visible():
+                    await email_option.click()
+                else:
+                    fallback = page.locator("#iProofOptions option, #iProofOptions input").first
+                    if await fallback.is_visible():
+                        await fallback.click()
+            email = recovery_email or otp_credential.mailbox_address
+            await page.fill("#iProofEmail", email)
+            requested_at = datetime.now(UTC)
+            await page.click("#iSelectProofAction")
+            otp_selector = "#iOttText, input[name='iOttText']"
+            await page.wait_for_selector(otp_selector, state="visible")
+            otp = await otp_provider.fetch_otp_or_raise(
+                otp_credential,
+                requested_at=requested_at,
+                timeout_seconds=30.0,
+            )
+            await page.fill(otp_selector, otp)
+            await page.click("#iVerifyCodeAction, input[type='submit']")
+            transition_selectors = (
+                "#idSIButton9",
+                "#iLandingViewAction",
+                "#iNext",
+            )
+            for _ in range(6):
+                if MicrosoftUrlClassifier.is_oauth_desktop_redirect(page.url):
+                    return
+                clicked = False
+                for selector in transition_selectors:
+                    action = page.locator(selector).first
+                    if await action.is_visible():
+                        await action.click()
+                        await page.wait_for_timeout(500)
+                        clicked = True
+                        break
+                if not clicked:
+                    await page.wait_for_timeout(500)
+        except (InvalidOtpError, MailAuthError, MailServerError, OtpTimeoutError, RateLimitedError):
+            raise
+        except Exception as error:
+            raise BalanceApiUnavailableError("Không thể hoàn tất xác thực 2FA Legacy.") from error
 
     async def _validate_proof_type(self, page: Page) -> None:
         eval_script = (

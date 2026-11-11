@@ -47,6 +47,8 @@ class AccountListItemDTO:
     has_password: bool
     has_token: bool
     country: str | None = None
+    last_error_code: str | None = None
+    last_error_message: str | None = None
 
     @property
     def view_state(self) -> ViewState:
@@ -55,6 +57,7 @@ class AccountListItemDTO:
             self.auth_state,
             self.balance_amount,
             self.balance_updated_at,
+            last_error_code=self.last_error_code,
         )
 
 
@@ -68,6 +71,8 @@ class AccountBalanceUpdateDTO:
     last_sync_status: SyncStatus
     country: str | None = None
     display_name: str | None = None
+    last_error_code: str | None = None
+    last_error_message: str | None = None
 
 
 @dataclass(slots=True, frozen=True)

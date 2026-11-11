@@ -217,6 +217,13 @@ class MailOtpProviderProtocol(Protocol):
         timeout_seconds: float = 30.0,
     ) -> str | None: ...
 
+    async def fetch_otp_or_raise(
+        self,
+        credential: MailAccountCredential,
+        requested_at: datetime,
+        timeout_seconds: float = 30.0,
+    ) -> str: ...
+
 
 @runtime_checkable
 class SessionHarvesterProtocol(Protocol):

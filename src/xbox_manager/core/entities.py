@@ -40,6 +40,8 @@ class Account:
     balance_updated_at: datetime | None = None
     balance_source: BalanceSource | None = None
     last_sync_status: SyncStatus = SyncStatus.IDLE
+    last_error_code: str | None = None
+    last_error_message: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 

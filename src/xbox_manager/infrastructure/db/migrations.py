@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 6
+TARGET_SCHEMA_VERSION = 7
 
 MAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -292,6 +292,27 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to upgrade database schema from version 5 to version 6",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 6:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            columns = get_account_columns(conn)
+            if "last_error_code" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_code TEXT NULL;")
+            if "last_error_message" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_message TEXT NULL;")
+            cursor.execute("PRAGMA user_version = 7;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 6 to version 7",
                 safe_details=str(exc),
             ) from exc
         finally:

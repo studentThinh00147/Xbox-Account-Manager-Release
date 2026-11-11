@@ -124,6 +124,8 @@ def _row_to_account(row: sqlite3.Row) -> Account:
         balance_updated_at=_parse_datetime(row["balance_updated_at"]),
         balance_source=BalanceSource(row["balance_source"]) if row["balance_source"] else None,
         last_sync_status=SyncStatus(row["last_sync_status"]),
+        last_error_code=row["last_error_code"],
+        last_error_message=row["last_error_message"],
         created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
         updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
     )
@@ -265,7 +267,8 @@ class SqliteAccountRepository:
         conditions, params = _filter_conditions(filter_dto)
         query = (
             "SELECT id, identifier, display_name, country, tags, auth_state, balance_amount, "
-            "balance_currency, balance_updated_at, last_sync_status, created_at, updated_at, "
+            "balance_currency, balance_updated_at, last_sync_status, last_error_code, "
+            "last_error_message, created_at, updated_at, "
             "encrypted_password_blob IS NOT NULL AS has_password, "
             "encrypted_secret_blob IS NOT NULL AS has_token FROM accounts"
         )
@@ -295,6 +298,8 @@ class SqliteAccountRepository:
                     balance_currency=row["balance_currency"],
                     balance_updated_at=_parse_datetime(row["balance_updated_at"]),
                     last_sync_status=SyncStatus(row["last_sync_status"]),
+                    last_error_code=row["last_error_code"],
+                    last_error_message=row["last_error_message"],
                     created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
                     updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
                     has_password=bool(row["has_password"]),
@@ -410,8 +415,8 @@ class SqliteAccountRepository:
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
                 balance_updated_at, balance_source, last_sync_status,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                last_error_code, last_error_message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         params = (
             account.identifier,
@@ -427,6 +432,8 @@ class SqliteAccountRepository:
             _format_datetime(account.balance_updated_at),
             account.balance_source.value if account.balance_source else None,
             account.last_sync_status.value,
+            account.last_error_code,
+            account.last_error_message,
             _format_datetime(account.created_at),
             _format_datetime(account.updated_at),
         )
@@ -468,7 +475,9 @@ class SqliteAccountRepository:
                 balance_currency = ?,
                 balance_updated_at = ?,
                 balance_source = ?,
-                last_sync_status = ?
+                last_sync_status = ?,
+                last_error_code = ?,
+                last_error_message = ?
             WHERE id = ?;
         """
         params = (
@@ -484,6 +493,8 @@ class SqliteAccountRepository:
             _format_datetime(account.balance_updated_at),
             account.balance_source.value if account.balance_source else None,
             account.last_sync_status.value,
+            account.last_error_code,
+            account.last_error_message,
             account.id,
         )
 
@@ -515,7 +526,9 @@ class SqliteAccountRepository:
                 balance_currency = ?,
                 balance_updated_at = ?,
                 balance_source = ?,
-                last_sync_status = ?
+                last_sync_status = ?,
+                last_error_code = ?,
+                last_error_message = ?
             WHERE id = ?;
         """
         rows = [
@@ -532,6 +545,8 @@ class SqliteAccountRepository:
                 _format_datetime(account.balance_updated_at),
                 account.balance_source.value if account.balance_source else None,
                 account.last_sync_status.value,
+                account.last_error_code,
+                account.last_error_message,
                 account.id,
             )
             for account in accounts
@@ -549,8 +564,9 @@ class SqliteAccountRepository:
             INSERT INTO accounts (
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
-                balance_updated_at, balance_source, last_sync_status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                balance_updated_at, balance_source, last_sync_status, last_error_code,
+                last_error_message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
@@ -567,6 +583,8 @@ class SqliteAccountRepository:
                 _format_datetime(account.balance_updated_at),
                 account.balance_source.value if account.balance_source else None,
                 account.last_sync_status.value,
+                account.last_error_code,
+                account.last_error_message,
                 _format_datetime(account.created_at),
                 _format_datetime(account.updated_at),
             )
@@ -590,8 +608,9 @@ class SqliteAccountRepository:
             INSERT OR IGNORE INTO accounts (
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
-                balance_updated_at, balance_source, last_sync_status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                balance_updated_at, balance_source, last_sync_status, last_error_code,
+                last_error_message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
@@ -608,6 +627,8 @@ class SqliteAccountRepository:
                 _format_datetime(account.balance_updated_at),
                 account.balance_source.value if account.balance_source else None,
                 account.last_sync_status.value,
+                account.last_error_code,
+                account.last_error_message,
                 _format_datetime(account.created_at),
                 _format_datetime(account.updated_at),
             )
@@ -668,6 +689,8 @@ class SqliteAccountRepository:
                 balance_updated_at = ?,
                 balance_source = ?,
                 last_sync_status = ?,
+                last_error_code = CASE WHEN ? = 'SUCCESS' THEN NULL ELSE last_error_code END,
+                last_error_message = CASE WHEN ? = 'SUCCESS' THEN NULL ELSE last_error_message END,
                 country = COALESCE(?, country),
                 display_name = COALESCE(?, display_name)
             WHERE id = ?;
@@ -677,6 +700,8 @@ class SqliteAccountRepository:
             currency.upper() if currency else None,
             _format_datetime(updated_at),
             source.value if source else None,
+            status.value,
+            status.value,
             status.value,
             country.strip().upper() if country and len(country.strip()) == 2 else country,
             display_name,
@@ -698,6 +723,8 @@ class SqliteAccountRepository:
                 balance_updated_at = ?,
                 balance_source = ?,
                 last_sync_status = ?,
+                last_error_code = ?,
+                last_error_message = ?,
                 country = COALESCE(?, country),
                 display_name = COALESCE(?, display_name)
             WHERE id = ?;
@@ -709,6 +736,8 @@ class SqliteAccountRepository:
                 _format_datetime(u.balance_updated_at),
                 u.balance_source.value if u.balance_source else None,
                 u.last_sync_status.value,
+                u.last_error_code,
+                u.last_error_message,
                 u.country.strip().upper()
                 if u.country and len(u.country.strip()) == 2
                 else u.country,

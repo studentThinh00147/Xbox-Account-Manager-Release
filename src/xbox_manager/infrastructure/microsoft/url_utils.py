@@ -57,11 +57,16 @@ class MicrosoftUrlCategory(StrEnum):
 
 
 class MicrosoftUrlClassifier:
-    RESTRICTED_PATHS: ClassVar[frozenset[str]] = frozenset(
-        {"/identity/confirm", "/abuse", "/serviceabuse"}
-    )
+    RESTRICTED_PATHS: ClassVar[frozenset[str]] = frozenset({"/abuse", "/serviceabuse", "/recover"})
     CHALLENGE_PATHS: ClassVar[frozenset[str]] = frozenset(
-        {"/mfa", "/proofs/verify", "/arkose", "/arkoselabs", "/captcha"}
+        {
+            "/identity/confirm",
+            "/mfa",
+            "/proofs/verify",
+            "/arkose",
+            "/arkoselabs",
+            "/captcha",
+        }
     )
 
     @classmethod

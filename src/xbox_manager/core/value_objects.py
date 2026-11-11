@@ -94,6 +94,10 @@ class ViewState(StrEnum):
     STALE = "Stale"
     NEEDS_REAUTH = "NeedsReauth"
     ERROR = "Error"
+    REQUIRES_2FA = "Requires2FA"
+    IP_RATE_LIMITED = "IpRateLimited"
+    ACCOUNT_LOCKED = "AccountLocked"
+    INVALID_CREDENTIALS = "InvalidCredentials"
 
 
 def evaluate_view_state(
@@ -103,6 +107,7 @@ def evaluate_view_state(
     balance_updated_at: datetime | None,
     freshness_hours: int = 24,
     current_time: datetime | None = None,
+    last_error_code: str | None = None,
 ) -> ViewState:
     """Evaluate presentation view state based on business priority rules (TechSpec §6.1).
 
@@ -116,6 +121,19 @@ def evaluate_view_state(
     """
     if last_sync_status == SyncStatus.SYNCING:
         return ViewState.SYNCING
+
+    if last_sync_status == SyncStatus.FAILED:
+        failure_states = {
+            "IP_RATE_LIMITED": ViewState.IP_RATE_LIMITED,
+            "ACCOUNT_LOCKED": ViewState.ACCOUNT_LOCKED,
+            "REQUIRES_2FA": ViewState.REQUIRES_2FA,
+            "INVALID_CREDENTIALS": ViewState.INVALID_CREDENTIALS,
+        }
+        if last_error_code in failure_states:
+            return failure_states[last_error_code]
+        if auth_state == AuthState.NEEDS_REAUTH:
+            return ViewState.NEEDS_REAUTH
+        return ViewState.ERROR
 
     if auth_state == AuthState.NEEDS_REAUTH:
         return ViewState.NEEDS_REAUTH

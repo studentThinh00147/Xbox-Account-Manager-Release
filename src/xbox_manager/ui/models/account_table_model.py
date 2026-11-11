@@ -2,7 +2,6 @@
 
 from collections.abc import Sequence
 from dataclasses import replace
-from functools import lru_cache
 from typing import ClassVar, override
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt, Signal
@@ -11,15 +10,6 @@ from PySide6.QtGui import QBrush, QColor, QIcon, QPen, QPixmap
 from xbox_manager.core.dto import AccountListItemDTO
 from xbox_manager.core.entities import Account
 from xbox_manager.core.value_objects import SyncStatus, ViewState
-
-
-@lru_cache(maxsize=2048)
-def _format_tooltip_cached(iso_timestamp: str, status_value: str) -> str:
-    from datetime import datetime
-
-    dt = datetime.fromisoformat(iso_timestamp)
-    timestamp = dt.astimezone().strftime("%Y-%m-%d %H:%M")
-    return f"Cập nhật: {timestamp}\nTrạng thái: {status_value}"
 
 
 class _LazyIconDict(dict[ViewState, QIcon]):
@@ -49,12 +39,16 @@ class AccountTableModel(QAbstractTableModel):
     selection_changed = Signal(object)
     HEADERS = ("", "Email", "Tên hiển thị", "Quốc gia", "Số dư", "Trạng thái", "Thao tác")
     STATE_LABELS: ClassVar[dict[ViewState, str]] = {
-        ViewState.FRESH: "Mới",
-        ViewState.STALE: "Cũ",
-        ViewState.NEEDS_REAUTH: "Cần xác thực",
-        ViewState.ERROR: "Lỗi",
-        ViewState.NO_DATA: "Chưa có",
-        ViewState.SYNCING: "Đang đồng bộ",
+        ViewState.FRESH: "TỐT",
+        ViewState.STALE: "CŨ",
+        ViewState.NEEDS_REAUTH: "CẦN XÁC THỰC",
+        ViewState.ERROR: "LỖI",
+        ViewState.NO_DATA: "CHƯA CHECK",
+        ViewState.SYNCING: "ĐANG CHECK",
+        ViewState.REQUIRES_2FA: "2FA",
+        ViewState.IP_RATE_LIMITED: "IP BAN",
+        ViewState.ACCOUNT_LOCKED: "BLOCK",
+        ViewState.INVALID_CREDENTIALS: "SAI PASS",
     }
     STATE_COLORS: ClassVar[dict[ViewState, str]] = {
         ViewState.FRESH: "#18794e",
@@ -63,6 +57,10 @@ class AccountTableModel(QAbstractTableModel):
         ViewState.ERROR: "#b42318",
         ViewState.NO_DATA: "#667085",
         ViewState.SYNCING: "#175cd3",
+        ViewState.REQUIRES_2FA: "#b54708",
+        ViewState.IP_RATE_LIMITED: "#c4320a",
+        ViewState.ACCOUNT_LOCKED: "#b42318",
+        ViewState.INVALID_CREDENTIALS: "#d92d20",
     }
     STATE_QCOLORS: ClassVar[dict[ViewState, QColor]] = {
         state: QColor(hex_code) for state, hex_code in STATE_COLORS.items()
@@ -296,6 +294,8 @@ class AccountTableModel(QAbstractTableModel):
                         has_password=existing.has_password,
                         has_token=existing.has_token,
                         country=item.country if item.country is not None else existing.country,
+                        last_error_code=item.last_error_code,
+                        last_error_message=item.last_error_message,
                     )
                 affected_rows.append(row)
         if not affected_rows:
@@ -319,7 +319,34 @@ class AccountTableModel(QAbstractTableModel):
     @staticmethod
     def _tooltip_value(item: AccountListItemDTO) -> str:
         updated = item.balance_updated_at or item.updated_at
-        return _format_tooltip_cached(updated.isoformat(), item.last_sync_status.value)
+        state = item.view_state
+        updated_text = updated.astimezone().strftime("%Y-%m-%d %H:%M")
+        lines = [
+            f"Trạng thái: {AccountTableModel.STATE_LABELS[state]}",
+            f"Lần cập nhật: {updated_text}",
+        ]
+        if item.balance_amount is not None:
+            lines.append(
+                f"Số dư gần nhất: {item.balance_amount:,.2f} {item.balance_currency or ''}".rstrip()
+            )
+        guidance = {
+            ViewState.FRESH: "Số dư đã được cập nhật gần đây.",
+            ViewState.STALE: "Số dư đã cũ hoặc lần kiểm tra gần nhất thất bại. Hãy kiểm tra lại.",
+            ViewState.NEEDS_REAUTH: "Phiên đăng nhập hết hạn. Hãy đăng nhập lại tài khoản.",
+            ViewState.ERROR: "Không thể kiểm tra tài khoản. Hãy thử lại sau.",
+            ViewState.NO_DATA: "Chưa có dữ liệu số dư. Hãy chạy kiểm tra tài khoản.",
+            ViewState.SYNCING: "Đang kiểm tra số dư, vui lòng chờ.",
+            ViewState.REQUIRES_2FA: "Cần xác thực 2 lớp. Cấu hình email nhận mã OTP rồi thử lại.",
+            ViewState.IP_RATE_LIMITED: "IP bị giới hạn đăng nhập. Hãy chờ rồi thử lại sau.",
+            ViewState.ACCOUNT_LOCKED: "Microsoft đã khóa hoặc yêu cầu khôi phục tài khoản.",
+            ViewState.INVALID_CREDENTIALS: (
+                "Mật khẩu không chính xác. Hãy cập nhật mật khẩu đã lưu."
+            ),
+        }
+        lines.append(guidance[state])
+        if item.last_error_message:
+            lines.append(f"Chi tiết: {item.last_error_message}")
+        return "\n".join(lines)
 
     @staticmethod
     def _display_value(item: AccountListItemDTO, column: int) -> str:

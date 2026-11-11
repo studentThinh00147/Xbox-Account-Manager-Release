@@ -354,7 +354,6 @@ class TestHarvestCredentialFailures:
     @pytest.mark.parametrize(
         "restricted_url",
         [
-            "https://login.live.com/identity/confirm?ru=1",
             "https://login.live.com/abuse?ru=1",
             "https://login.live.com/serviceAbuse?ru=1",
         ],
