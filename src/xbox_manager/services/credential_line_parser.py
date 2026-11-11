@@ -16,6 +16,8 @@ class ParsedCredentialLine:
     country: str | None = None
     balance_amount: Decimal | None = None
     status: str | None = None
+    identifier_2fa: str 
+    password_2fa: str
 
 
 class CredentialLineParser:

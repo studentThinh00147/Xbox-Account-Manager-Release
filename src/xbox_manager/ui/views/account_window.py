@@ -209,6 +209,23 @@ class BulkImportDialog(QDialog):
         self.file_button = QPushButton("Chọn tệp .txt hoặc .csv")
         self.file_button.setToolTip("Chọn tệp có định dạng email:mật khẩu, mỗi tài khoản một dòng")
         self.file_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        delimiter_layout = QHBoxLayout()
+        delimiter_label = QLabel("Dấu phân cách:")
+        self.delimiter_combo = QComboBox()
+        self.delimiter_combo.addItems(
+            ("Dấu phẩy (,)",
+            "Dấu chấm phẩy (;)",
+            "Dấu gạch đứng (|)",
+            "Tab",
+            "4 dấu gạch ngang (----)",
+            "Dấu  gạch chéo (/)")
+        )
+        self.delimiter_combo.setCurrentIndex(0)
+        self.delimiter_combo.setToolTip("Chọn ký tự phân cách giữa các trường dữ liệu")
+        self.delimiter_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        delimiter_layout.addWidget(delimiter_label)
+        delimiter_layout.addWidget(self.delimiter_combo)
+        delimiter_layout.addStretch()
         self.result_label = QLabel("")
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
@@ -218,10 +235,11 @@ class BulkImportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         for button in buttons.buttons():
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+        delimiter_layout.addWidget(buttons)
         layout.addWidget(self.file_button)
         layout.addWidget(self.text, 1)
         layout.addWidget(self.result_label)
-        layout.addWidget(buttons)
+        layout.addLayout(delimiter_layout)
 
     def lines(self) -> list[str]:
         return self.text.toPlainText().splitlines()
