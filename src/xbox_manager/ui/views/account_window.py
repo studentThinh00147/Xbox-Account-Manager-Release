@@ -213,14 +213,16 @@ class BulkImportDialog(QDialog):
         delimiter_label = QLabel("Dấu phân cách:")
         self.delimiter_combo = QComboBox()
         self.delimiter_combo.addItems(
-            ("Dấu phẩy (,)",
-            "Dấu chấm phẩy (;)",
-            "Dấu gạch đứng (|)",
-            "Tab",
-            "4 dấu gạch ngang (----)",
-            "Dấu  gạch chéo (/)")
+            (
+                "Dấu phẩy (,)",
+                "Dấu chấm phẩy (;)",
+                "Dấu gạch đứng (|)",
+                "Tab",
+                "4 dấu gạch ngang (----)",
+                "Dấu gạch chéo (/)",
+            )
         )
-        self.delimiter_combo.setCurrentIndex(0)
+        self.delimiter_combo.setCurrentIndex(3)
         self.delimiter_combo.setToolTip("Chọn ký tự phân cách giữa các trường dữ liệu")
         self.delimiter_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         delimiter_layout.addWidget(delimiter_label)
@@ -243,6 +245,17 @@ class BulkImportDialog(QDialog):
 
     def lines(self) -> list[str]:
         return self.text.toPlainText().splitlines()
+
+    def selected_delimiter(self) -> str:
+        mapping = {
+            0: ",",
+            1: ";",
+            2: "|",
+            3: "\t",
+            4: "----",
+            5: "/",
+        }
+        return mapping.get(self.delimiter_combo.currentIndex(), "\t")
 
     def _choose_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -816,7 +829,9 @@ class AccountWindow(QMainWindow):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         try:
-            inserted, duplicates, errors = self._service.import_credentials_bulk(dialog.lines())
+            inserted, duplicates, errors = self._service.import_credentials_bulk(
+                dialog.lines(), delimiter=dialog.selected_delimiter()
+            )
             details = "\n".join(errors[:20])
             QMessageBox.information(
                 self,

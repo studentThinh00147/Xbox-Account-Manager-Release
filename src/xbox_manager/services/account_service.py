@@ -292,20 +292,27 @@ class AccountService:
         ]
         return self.import_accounts_bulk(batch_dtos)
 
-    def import_credentials_bulk(self, lines: list[str]) -> tuple[int, int, list[str]]:
+    def import_credentials_bulk(
+        self,
+        lines: list[str],
+        delimiter: str | None = None,
+    ) -> tuple[int, int, list[str]]:
         accounts_to_create: list[Account] = []
         error_lines: list[str] = []
         first_non_empty = True
+        selected_delimiter = self._credential_line_parser.normalize_delimiter(delimiter) or "\t"
         for index, line in enumerate(lines, start=1):
             if not line.strip():
                 continue
-            if first_non_empty and self._credential_line_parser.is_header(line):
+            if first_non_empty and self._credential_line_parser.is_header(line, selected_delimiter):
                 first_non_empty = False
                 continue
             first_non_empty = False
-            parsed_line = self._credential_line_parser.parse_extended(line)
+            parsed_line = self._credential_line_parser.parse_extended(line, delimiter=selected_delimiter)
             if parsed_line is None:
-                error_lines.append(f"Row {index}: Missing delimiter")
+                error_lines.append(
+                    f"Row {index}: Missing or invalid delimiter; expected '{selected_delimiter}' format."
+                )
                 continue
             identifier = parsed_line.identifier
             try:

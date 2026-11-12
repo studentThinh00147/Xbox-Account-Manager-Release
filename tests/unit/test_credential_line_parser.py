@@ -42,6 +42,19 @@ class TestCredentialLineParser:
             "secret_pass",
         )
 
+    def test_parse_explicit_delimiter_requires_match(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("user@example.com|pass123", delimiter="|") == (
+            "user@example.com",
+            "pass123",
+        )
+        assert parser.parse("user@example.com:pass123", delimiter="|") is None
+        assert parser.parse("user@example.com----pass123", delimiter="----") == (
+            "user@example.com",
+            "pass123",
+        )
+        assert parser.parse("user@example.com|pass123", delimiter="----") is None
+
     def test_parse_exported_csv_format(self) -> None:
         parser = CredentialLineParser()
         row = "user@example.com,Pass123!45,Display Name,US,100.5,Fresh"

@@ -16,32 +16,55 @@ class ParsedCredentialLine:
     country: str | None = None
     balance_amount: Decimal | None = None
     status: str | None = None
-    identifier_2fa: str 
-    password_2fa: str
 
 
 class CredentialLineParser:
-    delimiters = (":", ",", "\t", ";")
+    delimiters = (":", ",", "\t", ";", "|", "/", "----")
 
-    def is_header(self, line: str) -> bool:
+    @staticmethod
+    def normalize_delimiter(delimiter: str | None) -> str | None:
+        if delimiter is None:
+            return None
+        candidate = delimiter.strip()
+        if not candidate:
+            return None
+        alias_map = {
+            "tab": "\t",
+            "comma": ",",
+            "semicolon": ";",
+            "pipe": "|",
+            "slash": "/",
+            "hyphen": "----",
+            "hyphen4": "----",
+            "----": "----",
+            "|": "|",
+            ",": ",",
+            ";": ";",
+            "/": "/",
+            "\t": "\t",
+            ":": ":",
+        }
+        return alias_map.get(candidate.lower(), candidate)
+
+    def is_header(self, line: str, delimiter: str | None = None) -> bool:
         stripped = line.strip().strip("\"'").lower()
         for prefix in ("email", "identifier", "username", "account"):
             if stripped.startswith(prefix):
                 remainder = stripped[len(prefix) :]
-                if not remainder or remainder[0] in (",", ":", ";", "\t", " ", '"', "'"):
+                if not remainder or remainder[0] in (",", ":", ";", "\t", " ", "|", "/", "-", '"', "'"):
                     return True
         return False
 
     is_header_line = is_header
 
-    def parse(self, line: str) -> tuple[str, str] | None:
-        fields = self._split_fields(line)
+    def parse(self, line: str, delimiter: str | None = None) -> tuple[str, str] | None:
+        fields = self._split_fields(line, delimiter)
         if fields is None:
             return None
         return fields[0].lower(), fields[1]
 
-    def parse_extended(self, line: str) -> ParsedCredentialLine | None:
-        fields = self._split_fields(line)
+    def parse_extended(self, line: str, delimiter: str | None = None) -> ParsedCredentialLine | None:
+        fields = self._split_fields(line, delimiter)
         if fields is None:
             return None
         return ParsedCredentialLine(
@@ -53,8 +76,8 @@ class CredentialLineParser:
             status=self._optional_field(fields, 5),
         )
 
-    def parse_line(self, line: str) -> dict[str, Any] | None:
-        parsed = self.parse_extended(line)
+    def parse_line(self, line: str, delimiter: str | None = None) -> dict[str, Any] | None:
+        parsed = self.parse_extended(line, delimiter=delimiter)
         if parsed is None:
             return None
         return {
@@ -84,10 +107,15 @@ class CredentialLineParser:
         except InvalidOperation:
             return None
 
-    def _split_fields(self, line: str) -> list[str] | None:
+    def _split_fields(self, line: str, delimiter: str | None = None) -> list[str] | None:
         stripped = line.strip()
         if not stripped:
             return None
+
+        explicit = self.normalize_delimiter(delimiter)
+        if explicit is not None:
+            return self._split_by_explicit_delimiter(stripped, explicit)
+
         delimiter = ","
         if ";" in stripped and "," not in stripped and ":" not in stripped:
             delimiter = ";"
@@ -113,3 +141,20 @@ class CredentialLineParser:
             line[:position].strip().strip("\"'"),
             line[position + len(candidate) :].strip().strip("\"'"),
         ]
+
+    @staticmethod
+    def _split_by_explicit_delimiter(stripped: str, delimiter: str) -> list[str] | None:
+        single_char_delimiters = {",", ";", "\t", ":", "|", "/"}
+        if delimiter in single_char_delimiters:
+            try:
+                rows = list(csv.reader([stripped], delimiter=delimiter, skipinitialspace=True))
+            except Exception:
+                rows = []
+            if rows and len(rows[0]) >= 2:
+                return [field.strip().strip("\"'") for field in rows[0]]
+            return None
+
+        parts = stripped.split(delimiter)
+        if len(parts) >= 2:
+            return [field.strip().strip("\"'") for field in parts]
+        return None
