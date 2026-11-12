@@ -81,6 +81,34 @@ class TestCredentialLineParser:
             "pass,word",
         )
 
+    def test_parse_password_with_repeated_delimiters_keeps_full_password(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("user@example.com:Pass:Word:2026", delimiter=":") == (
+            "user@example.com",
+            "Pass:Word:2026",
+        )
+        assert parser.parse("user@example.com-Xbox-Pass-2026", delimiter="-") == (
+            "user@example.com",
+            "Xbox-Pass-2026",
+        )
+        assert parser.parse("user@example.com|Pass|Word|99.99", delimiter="|") == (
+            "user@example.com",
+            "Pass|Word",
+        )
+
+    def test_parse_extended_password_with_repeated_delimiters_and_balance(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse_extended("user@example.com|Pass|Word|99.99") == ParsedCredentialLine(
+            identifier="user@example.com",
+            password="Pass|Word",
+            balance_amount=Decimal("99.99"),
+        )
+        assert parser.parse_extended("user@example.com-Xbox-Pass-2026-123.45", delimiter="-") == ParsedCredentialLine(
+            identifier="user@example.com",
+            password="Xbox-Pass-2026",
+            balance_amount=Decimal("123.45"),
+        )
+
     def test_parse_extended_exported_csv_returns_all_columns(self) -> None:
         parser = CredentialLineParser()
         parsed = parser.parse_extended("User@Example.com,Pass123!,Player One,US,100.5,SUCCESS")

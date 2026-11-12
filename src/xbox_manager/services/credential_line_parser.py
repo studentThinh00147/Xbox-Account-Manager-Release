@@ -34,8 +34,9 @@ class CredentialLineParser:
             "semicolon": ";",
             "pipe": "|",
             "slash": "/",
-            "hyphen": "----",
-            "hyphen4": "----",
+            "hyphen": "-",
+            "hyphen4": "-",
+            "-": "-",
             "----": "----",
             "|": "|",
             ",": ",",
@@ -61,19 +62,55 @@ class CredentialLineParser:
         fields = self._split_fields(line, delimiter)
         if fields is None:
             return None
-        return fields[0].lower(), fields[1]
+        identifier = fields[0].lower()
+        if len(fields) >= 5 and self._looks_like_balance(fields[-2]):
+            return identifier, fields[1]
+        if len(fields) >= 6 and self._optional_field(fields, 5) is not None:
+            return identifier, fields[1]
+        if self._looks_like_balance(fields[-1]) and len(fields) >= 3:
+            password = self._join_fields(fields[1:-1], self._resolve_delimiter(line, delimiter))
+            return identifier, password
+        return identifier, self._join_fields(fields[1:], self._resolve_delimiter(line, delimiter))
 
     def parse_extended(self, line: str, delimiter: str | None = None) -> ParsedCredentialLine | None:
         fields = self._split_fields(line, delimiter)
         if fields is None:
             return None
+        identifier = fields[0].lower()
+        if len(fields) >= 5 and self._looks_like_balance(fields[-2]):
+            return ParsedCredentialLine(
+                identifier=identifier,
+                password=fields[1],
+                display_name=self._optional_field(fields, 2),
+                country=self._optional_field(fields, 3),
+                balance_amount=self._parse_balance(self._optional_field(fields, 4)),
+                status=self._optional_field(fields, 5),
+            )
+        if len(fields) >= 3 and self._looks_like_balance(fields[-1]):
+            password = self._join_fields(fields[1:-1], self._resolve_delimiter(line, delimiter))
+            return ParsedCredentialLine(
+                identifier=identifier,
+                password=password,
+                balance_amount=self._parse_balance(fields[-1]),
+            )
+        if len(fields) >= 6 and self._optional_field(fields, 5) is not None:
+            return ParsedCredentialLine(
+                identifier=identifier,
+                password=fields[1],
+                display_name=self._optional_field(fields, 2),
+                country=self._optional_field(fields, 3),
+                balance_amount=self._parse_balance(self._optional_field(fields, 4)),
+                status=self._optional_field(fields, 5),
+            )
+        if len(fields) > 2:
+            resolved_delimiter = self._resolve_delimiter(line, delimiter)
+            return ParsedCredentialLine(
+                identifier=identifier,
+                password=self._join_fields(fields[1:], resolved_delimiter),
+            )
         return ParsedCredentialLine(
-            identifier=fields[0].lower(),
+            identifier=identifier,
             password=fields[1],
-            display_name=self._optional_field(fields, 2),
-            country=self._optional_field(fields, 3),
-            balance_amount=self._parse_balance(self._optional_field(fields, 4)),
-            status=self._optional_field(fields, 5),
         )
 
     def parse_line(self, line: str, delimiter: str | None = None) -> dict[str, Any] | None:
@@ -99,6 +136,19 @@ class CredentialLineParser:
         return value or None
 
     @staticmethod
+    def _looks_like_balance(value: str | None) -> bool:
+        if value is None:
+            return False
+        candidate = value.strip()
+        if not candidate:
+            return False
+        try:
+            Decimal(candidate)
+        except InvalidOperation:
+            return False
+        return "." in candidate or "," in candidate
+
+    @staticmethod
     def _parse_balance(value: str | None) -> Decimal | None:
         if value is None:
             return None
@@ -106,6 +156,23 @@ class CredentialLineParser:
             return Decimal(value)
         except InvalidOperation:
             return None
+
+    def _resolve_delimiter(self, line: str, delimiter: str | None = None) -> str | None:
+        explicit = self.normalize_delimiter(delimiter)
+        if explicit is not None:
+            return explicit
+        for candidate in self.delimiters:
+            if candidate in line:
+                return candidate
+        return None
+
+    @staticmethod
+    def _join_fields(fields: list[str], delimiter: str | None) -> str:
+        if not fields:
+            return ""
+        if delimiter is None:
+            return fields[0] if len(fields) == 1 else ", ".join(fields)
+        return delimiter.join(fields)
 
     def _split_fields(self, line: str, delimiter: str | None = None) -> list[str] | None:
         stripped = line.strip()
@@ -116,19 +183,16 @@ class CredentialLineParser:
         if explicit is not None:
             return self._split_by_explicit_delimiter(stripped, explicit)
 
-        delimiter = ","
-        if ";" in stripped and "," not in stripped and ":" not in stripped:
-            delimiter = ";"
-        elif "\t" in stripped and "," not in stripped and ":" not in stripped:
-            delimiter = "\t"
-        try:
-            rows = list(csv.reader([stripped], delimiter=delimiter, skipinitialspace=True))
-        except Exception:
-            rows = []
-        if rows and len(rows[0]) >= 2:
-            col0 = rows[0][0].strip().strip("\"'")
-            if ":" not in col0 and "\t" not in col0 and (delimiter == ";" or ";" not in col0):
+        for candidate in self.delimiters:
+            if candidate not in stripped:
+                continue
+            try:
+                rows = list(csv.reader([stripped], delimiter=candidate, skipinitialspace=True))
+            except Exception:
+                rows = []
+            if rows and len(rows[0]) >= 2:
                 return [field.strip().strip("\"'") for field in rows[0]]
+
         delimiter_positions = [
             (position, candidate)
             for candidate in self.delimiters
