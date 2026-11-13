@@ -63,6 +63,31 @@ def test_view_model_clamps_page_size(qtbot: QtBot) -> None:
     assert view_model.page_size == 1000
 
 
+def test_view_model_import_requested_dispatches_to_worker(qtbot: QtBot) -> None:
+    qtbot.wait(0)
+
+    class FakeService:
+        def __init__(self) -> None:
+            self.calls: list[tuple[list[str], str | None]] = []
+
+        def import_credentials_bulk(self, lines: list[str], delimiter: str | None = None):
+            self.calls.append((lines, delimiter))
+            return 4, 1, ["Row 3: bad line"]
+
+    service = FakeService()
+    view_model = AccountViewModel(service)
+    results: list[tuple[int, int, list[str]]] = []
+    view_model.import_finished.connect(
+        lambda inserted, duplicates, errors: results.append((inserted, duplicates, errors))
+    )
+
+    view_model.import_accounts(["a@example.com:secret"], ",")
+    qtbot.waitUntil(lambda: results == [(4, 1, ["Row 3: bad line"])], timeout=2000)
+
+    assert service.calls == [(["a@example.com:secret"], ",")]
+    assert results[-1] == (4, 1, ["Row 3: bad line"])
+
+
 def test_window_and_dialogs_initialize_without_services(qtbot: QtBot) -> None:
     window = AccountWindow()
     qtbot.addWidget(window)

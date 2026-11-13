@@ -1,11 +1,12 @@
 """Account list view model."""
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QThreadPool, QObject, Signal, Slot
 
 from xbox_manager.core.dto import AccountFilterDTO, AccountListItemDTO, AccountPageDTO
 from xbox_manager.core.value_objects import AccountSortField
 from xbox_manager.services.account_service import AccountService
 from xbox_manager.ui.models.account_table_model import AccountTableModel
+from xbox_manager.ui.workers.import_accounts_worker import ImportAccountsWorker
 
 
 class AccountViewModel(QObject):
@@ -15,6 +16,9 @@ class AccountViewModel(QObject):
     page_changed = Signal(int, int)
     error_occurred = Signal(str)
     selection_changed = Signal(object)
+    import_requested = Signal(list, str)
+    import_finished = Signal(int, int, list)
+    import_failed = Signal(str)
 
     def __init__(self, service: AccountService | None = None) -> None:
         super().__init__()
@@ -120,6 +124,24 @@ class AccountViewModel(QObject):
 
     def set_selected(self, account_ids: set[int]) -> None:
         self.selection_changed.emit(set(account_ids))
+
+    @Slot(list, str)
+    def import_accounts(self, lines: list[str], delimiter: str) -> None:
+        if self._service is None:
+            self.import_failed.emit("Không có dịch vụ tài khoản để nhập dữ liệu.")
+            return
+        worker = ImportAccountsWorker(self._service, lines, delimiter)
+        worker.signals.finished.connect(self._handle_worker_finished)
+        worker.signals.failed.connect(self._handle_worker_failed)
+        QThreadPool.globalInstance().start(worker)
+
+    @Slot(int, int, list)
+    def _handle_worker_finished(self, inserted: int, duplicates: int, errors: list[str]) -> None:
+        self.import_finished.emit(inserted, duplicates, errors)
+
+    @Slot(str)
+    def _handle_worker_failed(self, message: str) -> None:
+        self.import_failed.emit(message)
 
     @property
     def page_count(self) -> int:

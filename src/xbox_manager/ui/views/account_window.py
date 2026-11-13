@@ -655,6 +655,9 @@ class AccountWindow(QMainWindow):
         self.page_size.currentIndexChanged.connect(self._page_size_changed)
         self.add_button.clicked.connect(self._add_account)
         self.import_button.clicked.connect(self._import_accounts)
+        self.view_model.import_requested.connect(self.view_model.import_accounts)
+        self.view_model.import_finished.connect(self._handle_import_finished)
+        self.view_model.import_failed.connect(self._handle_import_failed)
         self.balance_button.clicked.connect(self._check_selected)
         self.bulk_delete_button.clicked.connect(self._delete_selected)
         self.export_button.clicked.connect(self._export)
@@ -828,19 +831,25 @@ class AccountWindow(QMainWindow):
         dialog = BulkImportDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            inserted, duplicates, errors = self._service.import_credentials_bulk(
-                dialog.lines(), delimiter=dialog.selected_delimiter()
-            )
-            details = "\n".join(errors[:20])
-            QMessageBox.information(
-                self,
-                "Kết quả nhập",
-                f"Thành công: {inserted}\nTrùng lặp: {duplicates}\nLỗi: {len(errors)}\n{details}",
-            )
-            self.view_model.refresh()
-        except AccountLimitExceededError as error:
-            QMessageBox.warning(self, "Đạt giới hạn", error.message)
+        self.status_label.setText("Đang nhập hàng loạt...")
+        self.view_model.import_requested.emit(dialog.lines(), dialog.selected_delimiter())
+
+    def _handle_import_finished(self, inserted: int, duplicates: int, errors: list[str]) -> None:
+        details = "\n".join(errors[:20])
+        QMessageBox.information(
+            self,
+            "Kết quả nhập",
+            f"Thành công: {inserted}\nTrùng lặp: {duplicates}\nLỗi: {len(errors)}\n{details}",
+        )
+        self.status_label.setText(f"Hoàn tất nhập: {inserted} thành công, {duplicates} trùng lặp")
+        self.view_model.refresh()
+
+    def _handle_import_failed(self, message: str) -> None:
+        self.status_label.setText(message)
+        if "giới hạn" in message.lower() or "limit" in message.lower():
+            QMessageBox.warning(self, "Đạt giới hạn", message)
+        else:
+            QMessageBox.critical(self, "Lỗi nhập tài khoản", message)
 
     def _check_selected(self) -> None:
         self._start_balance_check(sorted(self._effective_selected_ids()))

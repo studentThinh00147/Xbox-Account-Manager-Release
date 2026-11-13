@@ -96,6 +96,64 @@ class TestCredentialLineParser:
             "Pass|Word",
         )
 
+    def test_parse_space_delimited_variants(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("user@example.com pass123", delimiter=" ") == (
+            "user@example.com",
+            "pass123",
+        )
+        assert parser.parse('"user@example.com" "P@ss word!"', delimiter=" ") == (
+            "user@example.com",
+            "P@ss word!",
+        )
+        assert parser.parse('user@example.com pass word', delimiter=" ") == (
+            "user@example.com",
+            "pass word",
+        )
+
+    def test_parse_slash_delimited_variants(self) -> None:
+        parser = CredentialLineParser()
+        assert parser.parse("user@example.com/pass123", delimiter="/") == (
+            "user@example.com",
+            "pass123",
+        )
+        assert parser.parse("user@example.com/pass/word", delimiter="/") == (
+            "user@example.com",
+            "pass/word",
+        )
+        assert parser.parse("user@example.com/pass/word/99.99", delimiter="/") == (
+            "user@example.com",
+            "pass/word",
+        )
+        assert parser.parse("user@example.com/pass123", delimiter="slash") == (
+            "user@example.com",
+            "pass123",
+        )
+
+    def test_parse_password_with_many_special_characters(self) -> None:
+        parser = CredentialLineParser()
+        special_password = "Pa$$w0rd!@#%^&*()_+-=[]{};'\":,./<>?~`"
+        assert parser.parse(f"user@example.com|{special_password}", delimiter="|") == (
+            "user@example.com",
+            special_password,
+        )
+        assert parser.parse(f"user@example.com|{special_password}|100.50", delimiter="|") == (
+            "user@example.com",
+            special_password,
+        )
+
+    def test_parse_password_with_mixed_punctuation_and_repeated_delimiters(self) -> None:
+        parser = CredentialLineParser()
+        password = "Pa:ss!@#/$%^&*?=+;, ."
+        assert parser.parse(f"user@example.com:{password}", delimiter=":") == (
+            "user@example.com",
+            password,
+        )
+        assert parser.parse(f"user@example.com|{password}|99.99", delimiter="|") == (
+            "user@example.com",
+            password,
+        )
+
     def test_parse_extended_password_with_repeated_delimiters_and_balance(self) -> None:
         parser = CredentialLineParser()
         assert parser.parse_extended("user@example.com|Pass|Word|99.99") == ParsedCredentialLine(

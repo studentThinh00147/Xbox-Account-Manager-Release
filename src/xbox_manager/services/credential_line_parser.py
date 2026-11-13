@@ -25,11 +25,18 @@ class CredentialLineParser:
     def normalize_delimiter(delimiter: str | None) -> str | None:
         if delimiter is None:
             return None
+        if delimiter == "":
+            return None
+
+        if delimiter.isspace():
+            return delimiter[0]
+
         candidate = delimiter.strip()
         if not candidate:
             return None
         alias_map = {
             "tab": "\t",
+            "space": " ",
             "comma": ",",
             "semicolon": ";",
             "pipe": "|",
@@ -43,6 +50,7 @@ class CredentialLineParser:
             ";": ";",
             "/": "/",
             "\t": "\t",
+            " ": " ",
             ":": ":",
         }
         return alias_map.get(candidate.lower(), candidate)
@@ -208,7 +216,7 @@ class CredentialLineParser:
 
     @staticmethod
     def _split_by_explicit_delimiter(stripped: str, delimiter: str) -> list[str] | None:
-        single_char_delimiters = {",", ";", "\t", ":", "|", "/"}
+        single_char_delimiters = {",", ";", "\t", ":", "|", "/", " "}
         if delimiter in single_char_delimiters:
             try:
                 rows = list(csv.reader([stripped], delimiter=delimiter, skipinitialspace=True))
