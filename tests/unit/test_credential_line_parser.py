@@ -106,10 +106,18 @@ class TestCredentialLineParser:
             "user@example.com",
             "P@ss word!",
         )
-        assert parser.parse('user@example.com pass word', delimiter=" ") == (
+        assert parser.parse("user@example.com pass word", delimiter=" ") == (
             "user@example.com",
             "pass word",
         )
+
+    def test_parse_default_delimiter_accepts_repeated_whitespace(self) -> None:
+        parser = CredentialLineParser()
+        for separator in (" ", "  ", "   ", "\t"):
+            assert parser.parse(f"user@example.com{separator}pass123") == (
+                "user@example.com",
+                "pass123",
+            )
 
     def test_parse_slash_delimited_variants(self) -> None:
         parser = CredentialLineParser()
@@ -161,7 +169,9 @@ class TestCredentialLineParser:
             password="Pass|Word",
             balance_amount=Decimal("99.99"),
         )
-        assert parser.parse_extended("user@example.com-Xbox-Pass-2026-123.45", delimiter="-") == ParsedCredentialLine(
+        assert parser.parse_extended(
+            "user@example.com-Xbox-Pass-2026-123.45", delimiter="-"
+        ) == ParsedCredentialLine(
             identifier="user@example.com",
             password="Xbox-Pass-2026",
             balance_amount=Decimal("123.45"),
@@ -199,6 +209,8 @@ class TestCredentialLineParser:
         assert parser.parse_line("user@example.com,Pass123,Display,VN,12.25,Fresh") == {
             "identifier": "user@example.com",
             "password": "Pass123",
+            "mailbox_address": None,
+            "mailbox_password": None,
             "display_name": "Display",
             "country": "VN",
             "balance_amount": Decimal("12.25"),
@@ -208,6 +220,69 @@ class TestCredentialLineParser:
         assert parser.parse_account("user@example.com:Pass123") == ParsedCredentialLine(
             identifier="user@example.com",
             password="Pass123",
+        )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "MaryLucero333021@hotmail.com  JVGvqz46032  edjauj2w@hc0210.top  fZXrT7IWz  200",
+            "MaryLucero333021@hotmail.com  JVGvqz46032  200  edjauj2w@hc0210.top  fZXrT7IWz",
+            "edjauj2w@hc0210.top  fZXrT7IWz  200  MaryLucero333021@hotmail.com  JVGvqz46032",
+        ],
+    )
+    def test_parse_email_pairs_in_any_order(self, line: str) -> None:
+        parser = CredentialLineParser()
+
+        assert parser.parse_extended(line) == ParsedCredentialLine(
+            identifier="marylucero333021@hotmail.com",
+            password="JVGvqz46032",
+            mailbox_address="edjauj2w@hc0210.top",
+            mailbox_password="fZXrT7IWz",
+            balance_amount=Decimal("200"),
+        )
+
+    def test_parse_email_pairs_ignores_extra_email(self) -> None:
+        parser = CredentialLineParser()
+
+        parsed = parser.parse_extended(
+            "MaryLucero333021@hotmail.com  JVGvqz46032  "
+            "edjauj2w@hc0210.top  fZXrT7IWz  200 LoganRowe30927@hotmail.com"
+        )
+
+        assert parsed == ParsedCredentialLine(
+            identifier="marylucero333021@hotmail.com",
+            password="JVGvqz46032",
+            mailbox_address="edjauj2w@hc0210.top",
+            mailbox_password="fZXrT7IWz",
+            balance_amount=Decimal("200"),
+        )
+
+    def test_parse_email_pairs_preserves_spaces_and_delimiters_in_passwords(self) -> None:
+        parser = CredentialLineParser()
+
+        parsed = parser.parse_extended(
+            "user@outlook.com  P@ss word|123  mail@hc0210.top  Mail pass:word/456  200"
+        )
+
+        assert parsed == ParsedCredentialLine(
+            identifier="user@outlook.com",
+            password="P@ss word|123",
+            mailbox_address="mail@hc0210.top",
+            mailbox_password="Mail pass:word/456",
+            balance_amount=Decimal("200"),
+        )
+
+    def test_parse_integer_balance_and_reject_negative_balance(self) -> None:
+        parser = CredentialLineParser()
+
+        assert parser.parse_extended("user@example.com Pass123 200") == ParsedCredentialLine(
+            identifier="user@example.com",
+            password="Pass123",
+            balance_amount=Decimal("200"),
+        )
+        assert parser.parse_extended("user@example.com Pass123 -200") == ParsedCredentialLine(
+            identifier="user@example.com",
+            password="Pass123 -200",
         )
 
     def test_is_header_detection(self) -> None:

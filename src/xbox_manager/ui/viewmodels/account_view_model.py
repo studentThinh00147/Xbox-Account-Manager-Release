@@ -1,6 +1,6 @@
 """Account list view model."""
 
-from PySide6.QtCore import QThreadPool, QObject, Signal, Slot
+from PySide6.QtCore import QObject, QThreadPool, Signal, Slot
 
 from xbox_manager.core.dto import AccountFilterDTO, AccountListItemDTO, AccountPageDTO
 from xbox_manager.core.value_objects import AccountSortField
@@ -16,7 +16,7 @@ class AccountViewModel(QObject):
     page_changed = Signal(int, int)
     error_occurred = Signal(str)
     selection_changed = Signal(object)
-    import_requested = Signal(list, str)
+    import_requested = Signal(list, object)
     import_finished = Signal(int, int, list)
     import_failed = Signal(str)
 
@@ -125,8 +125,8 @@ class AccountViewModel(QObject):
     def set_selected(self, account_ids: set[int]) -> None:
         self.selection_changed.emit(set(account_ids))
 
-    @Slot(list, str)
-    def import_accounts(self, lines: list[str], delimiter: str) -> None:
+    @Slot(list, object)
+    def import_accounts(self, lines: list[str], delimiter: str | None) -> None:
         if self._service is None:
             self.import_failed.emit("Không có dịch vụ tài khoản để nhập dữ liệu.")
             return

@@ -222,7 +222,8 @@ class BulkImportDialog(QDialog):
                 "Dấu gạch chéo (/)",
             )
         )
-        self.delimiter_combo.setCurrentIndex(3)
+        self.delimiter_combo.setCurrentIndex(-1)
+        self.delimiter_combo.setPlaceholderText("Tự động (khoảng trắng)")
         self.delimiter_combo.setToolTip("Chọn ký tự phân cách giữa các trường dữ liệu")
         self.delimiter_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         delimiter_layout.addWidget(delimiter_label)
@@ -246,7 +247,7 @@ class BulkImportDialog(QDialog):
     def lines(self) -> list[str]:
         return self.text.toPlainText().splitlines()
 
-    def selected_delimiter(self) -> str:
+    def selected_delimiter(self) -> str | None:
         mapping = {
             0: ",",
             1: ";",
@@ -255,7 +256,7 @@ class BulkImportDialog(QDialog):
             4: "----",
             5: "/",
         }
-        return mapping.get(self.delimiter_combo.currentIndex(), "\t")
+        return mapping.get(self.delimiter_combo.currentIndex())
 
     def _choose_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
