@@ -1,3 +1,5 @@
+from typing import Protocol
+
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 from xbox_manager.core.exceptions import AccountLimitExceededError
@@ -8,8 +10,21 @@ class ImportAccountsWorkerSignals(QObject):
     failed = Signal(str)
 
 
+class CredentialsImportService(Protocol):
+    def import_credentials_bulk(
+        self,
+        lines: list[str],
+        delimiter: str | None = None,
+    ) -> tuple[int, int, list[str]]: ...
+
+
 class ImportAccountsWorker(QRunnable):
-    def __init__(self, service: object, lines: list[str], delimiter: str | None = None) -> None:
+    def __init__(
+        self,
+        service: CredentialsImportService,
+        lines: list[str],
+        delimiter: str | None = None,
+    ) -> None:
         super().__init__()
         self._service = service
         self._lines = list(lines)
