@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication
 
 from xbox_manager.infrastructure.db import (
     SqliteAccountRepository,
+    SqliteMailRepository,
     create_connection,
     initialize_database,
 )
@@ -29,7 +30,8 @@ def main() -> int:
     initialize_database(connection)
     repository = SqliteAccountRepository(connection)
     secret_store = get_default_secret_store()
-    account_service = AccountService(repository, secret_store)
+    mail_repository = SqliteMailRepository(connection, secret_store)
+    account_service = AccountService(repository, secret_store, mail_repository)
     transport = CurlCffiTransport()
     balance_source = MicrosoftBalanceAdapter(
         secret_store=secret_store, transport=transport, auto_enrich_profile=True
