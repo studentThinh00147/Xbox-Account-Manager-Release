@@ -9,7 +9,6 @@ class ImportAccountsWorkerSignals(QObject):
 
 
 class ImportAccountsWorker(QRunnable):
-
     def __init__(self, service: object, lines: list[str], delimiter: str | None = None) -> None:
         super().__init__()
         self._service = service
