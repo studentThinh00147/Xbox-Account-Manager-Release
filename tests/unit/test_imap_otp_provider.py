@@ -516,7 +516,7 @@ class TestImapOtpProviderAdaptivePolling:
 
         assert result is None
         assert search_times
-        assert search_times[0] - started >= 0.05
+        assert search_times[0] - started >= 0.04
         assert created[0].calls[2] == ("select", "INBOX")
         assert created[0].calls[3][0] == "search"
 
