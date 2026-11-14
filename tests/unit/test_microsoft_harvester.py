@@ -39,7 +39,10 @@ class FakeLocator:
 
     async def is_visible(self) -> bool:
         """Return whether any configured visible fragment matches the selector."""
-        return self.page.selector_is_visible(self.selector)
+        return any(
+            fragment in self.selector or self.selector in fragment
+            for fragment in self.page.visible_fragments
+        )
 
     async def count(self) -> int:
         return 1 if await self.is_visible() else 0
@@ -102,7 +105,9 @@ class FakePage:
     async def click(self, selector: str) -> None:
         """Record clicks and apply the configured KMSI redirect."""
         self.actions.append(("click", selector))
-        if selector == "#idSIButton9" and self.kmsi_redirect is not None:
+        if (
+            selector == "#idSIButton9" or "primaryButton" in selector or "acceptButton" in selector
+        ) and self.kmsi_redirect is not None:
             self.url = self.kmsi_redirect
 
     async def wait_for_load_state(self, state: str = "load") -> None:
@@ -455,18 +460,18 @@ class TestHarvestStepUpChallenges:
 class TestHarvesterConcurrency:
     """Verify the internal semaphore caps simultaneous browser contexts."""
 
-    def test_default_semaphore_allows_three_concurrent_sessions(self) -> None:
+    def test_default_semaphore_allows_five_concurrent_sessions(self) -> None:
         harvester = PatchrightSessionHarvester(jitter=JitterPolicy(enabled=False))
 
-        assert harvester._semaphore._value == 3
+        assert harvester._semaphore._value == 5
 
     def test_custom_max_concurrent_sessions_is_applied(self) -> None:
         harvester = PatchrightSessionHarvester(
-            max_concurrent_sessions=5,
+            max_concurrent_sessions=7,
             jitter=JitterPolicy(enabled=False),
         )
 
-        assert harvester._semaphore._value == 5
+        assert harvester._semaphore._value == 7
 
 
 @pytest.mark.unit
@@ -622,12 +627,33 @@ class TestHarvesterLifecycle:
             monkeypatch,
             visible_fragments={PASSWORD_SELECTOR, "#kmsiTitle"},
         )
-        asyncio.run(harvester.harvest_session("gamer@outlook.com", "Secret!234"))
 
-        asyncio.run(harvester.close())
+        async def scenario() -> None:
+            await harvester.harvest_session("gamer@outlook.com", "Secret!234")
+            await harvester.close()
+
+        asyncio.run(scenario())
 
         assert browser.closed is True
         assert playwright.stopped is True
+
+    def test_close_skips_browser_owned_by_another_loop(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harvester, playwright, browser, _context, _page = _build_harvester(
+            monkeypatch,
+            visible_fragments={PASSWORD_SELECTOR, "#kmsiTitle"},
+        )
+        asyncio.run(harvester.harvest_session("gamer@outlook.com", "Secret!234"))
+
+        # The owning loop is already closed, so touching the transport here
+        # would be unsafe. References are dropped instead of closing cross-loop.
+        asyncio.run(harvester.close())
+
+        assert browser.closed is False
+        assert playwright.stopped is False
+        assert harvester._browser is None
+        assert harvester._playwright is None
 
     def test_close_is_idempotent_when_never_started(self) -> None:
         harvester = PatchrightSessionHarvester(jitter=JitterPolicy(enabled=False))

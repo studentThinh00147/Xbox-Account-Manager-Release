@@ -41,6 +41,9 @@ class FakeLocator:
     async def count(self) -> int:
         return 1 if await self.is_visible() else 0
 
+    async def is_checked(self) -> bool:
+        return False
+
     async def click(self) -> None:
         await self.page.click(self.selector)
 
@@ -48,6 +51,9 @@ class FakeLocator:
         await self.page.fill(self.selector, value)
 
     async def inner_text(self) -> str:
+        for k, v in self.page.inner_text_map.items():
+            if k in self.selector:
+                return v
         return self.page.inner_text_map.get(self.selector, "")
 
 
@@ -84,7 +90,13 @@ class FakePage:
         self.actions.append(("fill", selector))
         self.fill_values[selector] = value
         if "codeEntry-5" in selector:
-            self.url = REDIRECT_URL
+            if getattr(self, "post_otp_kmsi", False):
+                self.visible_fragments.discard("Almost there")
+                self.visible_fragments.discard("codeEntry-0")
+                self.visible_fragments.add("Stay signed in?")
+                self.visible_fragments.add("primaryButton")
+            else:
+                self.url = REDIRECT_URL
 
     async def click(self, selector: str) -> None:
         self.actions.append(("click", selector))
@@ -100,7 +112,16 @@ class FakePage:
                 self.visible_fragments.add("codeEntry-0")
         elif "Next" in selector or "iVerifyCodeAction" in selector:
             self.url = REDIRECT_URL
-        elif selector == "#idSIButton9" and hasattr(self, "kmsi_redirect"):
+        elif (
+            selector == "#idSIButton9"
+            or "primaryButton" in selector
+            or "acceptButton" in selector
+            or "idBtn_Accept" in selector
+            or "No thanks" in selector
+            or "Looks good" in selector
+            or "Remind me later" in selector
+            or "Skip" in selector
+        ) and hasattr(self, "kmsi_redirect"):
             self.url = self.kmsi_redirect
 
     async def wait_for_timeout(self, milliseconds: float) -> None:
@@ -402,7 +423,7 @@ class TestHarvester2faAutomation:
     def test_2fa_without_provider_raises_step_up_required(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        visible = {"loginfmt", "passwd", "Almost there"}
+        visible = {"loginfmt", "passwd", "Send a code to"}
         _page, _ = _setup_harvester_test(monkeypatch, visible)
 
         harvester = PatchrightSessionHarvester(
@@ -453,3 +474,221 @@ class TestHarvester2faAutomation:
 
         cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
         assert cookies["MSPAuth"] == "auth_token"
+
+
+@pytest.mark.unit
+class TestHarvesterIntermediateAndKmsiBypass:
+    """Verify modern Fluent UI KMSI and intermediate screens are handled smoothly."""
+
+    def test_kmsi_fluent_ui_bypass(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        visible = {"loginfmt", "passwd", "Stay signed in?", "primaryButton"}
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.kmsi_redirect = REDIRECT_URL
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"
+        assert any(
+            action == "click" and "primaryButton" in target for action, target in page.actions
+        )
+
+    def test_kmsi_server_data_bypass(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        visible = {"loginfmt", "passwd", "primaryButton"}
+        server_data = {"fKMSI": True}
+        page, _ = _setup_harvester_test(monkeypatch, visible, server_data=server_data)
+        page.kmsi_redirect = REDIRECT_URL
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"
+        assert any(
+            action == "click" and "primaryButton" in target for action, target in page.actions
+        )
+
+    def test_post_otp_kmsi_transition(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        visible = {"loginfmt", "passwd", "Almost there", "Send a code to"}
+        server_data = {
+            "arrUserProofs": [{"type": 1, "display": "re*****@example.com"}],
+        }
+        page, _ = _setup_harvester_test(monkeypatch, visible, server_data=server_data)
+        page.post_otp_kmsi = True  # type: ignore[attr-defined]
+        page.kmsi_redirect = REDIRECT_URL
+
+        provider = MockMailOtpProvider(otp_to_return="861556")
+        credential = MailAccountCredential(
+            account_id=1,
+            mailbox_address="recovery@example.com",
+            password="MailPassword123",
+        )
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+            otp_credential=credential,
+            otp_provider=provider,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"
+        assert any(
+            action == "click" and "primaryButton" in target for action, target in page.actions
+        )
+
+    def test_fido_upsell_bypass(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        visible = {
+            "loginfmt",
+            "passwd",
+            "Break free from your passwords",
+            "No thanks",
+        }
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.kmsi_redirect = REDIRECT_URL
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"
+        assert any(action == "click" and "No thanks" in target for action, target in page.actions)
+
+    def test_app_consent_bypass(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        visible = {
+            "loginfmt",
+            "passwd",
+            "Let this app access your info?",
+            "idBtn_Accept",
+        }
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.kmsi_redirect = REDIRECT_URL
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"
+        assert any(
+            action == "click" and "idBtn_Accept" in target for action, target in page.actions
+        )
+
+    def test_kmsi_never_triggers_false_2fa(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A KMSI page that also contains text or elements that might previously
+        # have matched broad 2FA.
+        visible = {
+            "loginfmt",
+            "passwd",
+            "Stay signed in?",
+            "primaryButton",
+            "tile",  # Broad tile selector from before
+        }
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.kmsi_redirect = REDIRECT_URL
+
+        # Harvester WITHOUT otp_provider or otp_credential
+        # If it thought this was 2FA, it would raise StepUpRequiredError with
+        # the "Tài khoản yêu cầu xác thực 2 lớp (2FA/OTP)." message.
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"
+
+    def test_almost_there_upsell_bypass(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        visible = {
+            "loginfmt",
+            "passwd",
+            "Almost there",
+            "Remind me later",
+        }
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.kmsi_redirect = REDIRECT_URL
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        cookies = asyncio.run(harvester.harvest_session("test@hotmail.com", "Password123"))
+        assert cookies["MSPAuth"] == "auth_token"
+        assert any(
+            action == "click" and "Remind me later" in target for action, target in page.actions
+        )
+
+    def test_fill_password_prioritizes_password_input_over_other_ways_to_sign_in(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        visible = {
+            "loginfmt",
+            "passwd",
+            "Other ways to sign in",
+        }
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.kmsi_redirect = REDIRECT_URL
+
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+        )
+
+        asyncio.run(harvester._fill_password(page, "Secret123"))
+        assert any(action == "fill" and "passwd" in target for action, target in page.actions)
+        assert not any(
+            action == "click" and "Other ways to sign in" in target
+            for action, target in page.actions
+        )
+
+    def test_2fa_alternate_email_mismatch_raises_step_up_required(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        visible = {
+            "loginfmt",
+            "passwd",
+            "Send a code to",
+            "proof-confirmation-email-input",
+            "alert",
+        }
+        page, _ = _setup_harvester_test(monkeypatch, visible)
+        page.inner_text_map["alert"] = (
+            "That doesn't match the alternate email associated with your account."
+        )
+        provider = MockMailOtpProvider()
+        harvester = PatchrightSessionHarvester(
+            headless=True,
+            jitter=JitterPolicy(enabled=False),
+            navigation_timeout_ms=5000,
+            recovery_email="wrong@example.com",
+            otp_credential=MailAccountCredential(1, "wrong@example.com", "secret"),
+            otp_provider=provider,
+        )
+
+        with pytest.raises(StepUpRequiredError, match="không khớp"):
+            asyncio.run(
+                harvester.harvest_session(
+                    "test@hotmail.com",
+                    "Password123",
+                    recovery_email="wrong@example.com",
+                    otp_credential=MailAccountCredential(1, "wrong@example.com", "secret"),
+                    otp_provider=provider,
+                )
+            )

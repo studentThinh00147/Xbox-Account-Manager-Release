@@ -1,14 +1,18 @@
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHeaderView, QLabel
+from PySide6.QtWidgets import QApplication, QHeaderView, QLabel, QMessageBox, QPushButton
 from pytestqt.qtbot import QtBot
 
+from tests.unit.mail_config_fakes import FakeMailProbe, FakeMailRepository
 from xbox_manager.core.dto import AccountListItemDTO, AccountPageDTO
 from xbox_manager.core.value_objects import AuthState, SyncStatus, ViewState
+from xbox_manager.services.mail_server_config_service import MailServerConfigService
 from xbox_manager.ui.viewmodels.account_view_model import AccountViewModel
+from xbox_manager.ui.views import account_window as account_window_module
 from xbox_manager.ui.views.account_window import AccountDialog, AccountWindow, BulkImportDialog
 
 
@@ -88,6 +92,34 @@ def test_view_model_import_requested_dispatches_to_worker(qtbot: QtBot) -> None:
     assert results[-1] == (4, 1, ["Row 3: bad line"])
 
 
+def test_window_shows_mail_config_button_only_with_service(qtbot: QtBot) -> None:
+    without_service = AccountWindow()
+    qtbot.addWidget(without_service)
+    assert without_service.mail_config_button.isHidden()
+
+    service = MailServerConfigService(FakeMailRepository(), FakeMailProbe())
+    with_service = AccountWindow(mail_config_service=service)
+    qtbot.addWidget(with_service)
+
+    assert not with_service.mail_config_button.isHidden()
+
+
+def test_window_opens_mail_config_dialog(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = MailServerConfigService(FakeMailRepository(), FakeMailProbe())
+    window = AccountWindow(mail_config_service=service)
+    qtbot.addWidget(window)
+    opened: list[object] = []
+    monkeypatch.setattr(
+        account_window_module.MailServerConfigDialog,
+        "exec",
+        lambda dialog: opened.append(dialog),
+    )
+
+    window._open_mail_config_dialog()
+
+    assert len(opened) == 1
+
+
 def test_window_and_dialogs_initialize_without_services(qtbot: QtBot) -> None:
     window = AccountWindow()
     qtbot.addWidget(window)
@@ -112,6 +144,22 @@ def test_window_and_dialogs_initialize_without_services(qtbot: QtBot) -> None:
         label.text() for label in account_dialog.findChildren(QLabel) if "Email" in label.text()
     ]
     assert email_labels == ['Email <span style="color: #d92d20;">*</span>']
+    assert hasattr(account_dialog, "recovery_email")
+    assert hasattr(account_dialog, "recovery_password")
+    account_dialog.recovery_email.setText("rec@example.com")
+    account_dialog.recovery_password.setText("SecretPass!")
+    copy_buttons = [
+        btn
+        for btn in account_dialog.findChildren(QPushButton)
+        if btn.toolTip() == "Sao chép vào clipboard" or btn.text() in ("Copy", "📋")
+    ]
+    assert len(copy_buttons) == 4
+    copy_buttons[0].click()
+    assert QApplication.clipboard().text() == "player@example.com"
+    copy_buttons[2].click()
+    assert QApplication.clipboard().text() == "rec@example.com"
+    copy_buttons[3].click()
+    assert QApplication.clipboard().text() == "SecretPass!"
 
 
 def test_account_dialog_rejects_missing_email(
@@ -141,12 +189,14 @@ def test_window_columns_follow_fixed_and_stretch_policy(qtbot: QtBot) -> None:
 
     assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Fixed
     assert header.sectionSize(0) == 40
-    for column in (1, 2, 3, 4):
+    for column in (1, 2, 3, 4, 5):
         assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Stretch
-    assert header.sectionResizeMode(5) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionSize(5) == 140
     assert header.sectionResizeMode(6) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionSize(6) == 250
+    assert header.sectionSize(6) == 140
+    assert header.sectionResizeMode(7) == QHeaderView.ResizeMode.Fixed
+    assert header.sectionSize(7) == 250
+    assert window.table.isColumnHidden(2)
+    assert window.table.isColumnHidden(3)
 
 
 def test_window_page_size_combo_updates_view_model(qtbot: QtBot) -> None:
@@ -351,6 +401,79 @@ def test_row_action_ignores_check_while_account_is_tracked(
     assert started == []
 
 
+def test_delete_rows_removes_multiple_accounts_and_tracking(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    service = MagicMock()
+    service.search_accounts_page.return_value = AccountPageDTO([], 0, 0, 20)
+    window = AccountWindow(service=service)
+    qtbot.addWidget(window)
+    window.view_model.model.set_items([make_item(1), make_item(2), make_item(3)])
+    window._pending_balance_ids = [2, 3]
+    window._checking_account_ids.update({1, 2})
+    monkeypatch.setattr(
+        account_window_module.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+
+    window._delete_rows([0, 1])
+
+    service.delete_accounts_bulk.assert_called_once_with([1, 2])
+    service.delete_account.assert_not_called()
+    assert window._pending_balance_ids == [3]
+    assert window._checking_account_ids == set()
+
+
+def test_delete_rows_single_account_keeps_existing_behavior(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    service = MagicMock()
+    service.search_accounts_page.return_value = AccountPageDTO([], 0, 0, 20)
+    window = AccountWindow(service=service)
+    qtbot.addWidget(window)
+    window.view_model.model.set_items([make_item(1), make_item(2)])
+    monkeypatch.setattr(
+        account_window_module.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+
+    window._delete_rows([1])
+
+    service.delete_account.assert_called_once_with(2)
+    service.delete_accounts_bulk.assert_not_called()
+
+
+def test_delete_selected_clears_balance_tracking(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    service = MagicMock()
+    service.search_accounts_page.return_value = AccountPageDTO([], 0, 0, 20)
+    window = AccountWindow(service=service)
+    qtbot.addWidget(window)
+    window._pending_balance_ids = [1, 2]
+    window._checking_account_ids.update({1, 3})
+    monkeypatch.setattr(window, "_effective_selected_ids", lambda: {1})
+    monkeypatch.setattr(
+        account_window_module.QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+
+    window._delete_selected()
+
+    service.delete_accounts_bulk.assert_called_once_with([1])
+    assert window._pending_balance_ids == [2]
+    assert window._checking_account_ids == {3}
+
+
 def test_start_balance_check_skips_account_ids_already_in_flight(
     qtbot: QtBot,
 ) -> None:
@@ -363,6 +486,7 @@ def test_start_balance_check_skips_account_ids_already_in_flight(
     window._start_balance_check([1])
 
     assert window._checking_account_ids == {1}
+    assert window._pending_balance_ids == []
 
 
 def test_balance_finished_releases_tracked_account_ids(qtbot: QtBot) -> None:
@@ -370,7 +494,7 @@ def test_balance_finished_releases_tracked_account_ids(qtbot: QtBot) -> None:
     qtbot.addWidget(window)
     window._checking_account_ids.update({1, 2})
 
-    window._balance_finished(2, 1, 1, account_ids=frozenset({1, 2}))
+    window._balance_finished(2, 1, 1)
 
     assert window._checking_account_ids == set()
 
@@ -380,9 +504,132 @@ def test_balance_failed_releases_tracked_account_ids(qtbot: QtBot) -> None:
     qtbot.addWidget(window)
     window._checking_account_ids.update({1, 2})
 
-    window._balance_failed("boom", account_ids=frozenset({1, 2}))
+    window._balance_failed("boom")
 
     assert window._checking_account_ids == set()
+
+
+def _install_fake_worker(monkeypatch: pytest.MonkeyPatch) -> type:
+    from unittest.mock import MagicMock
+
+    import xbox_manager.ui.views.account_window as account_window_module
+
+    class FakeWorker:
+        DEFAULT_CONCURRENCY = 5
+        created: ClassVar[list["FakeWorker"]] = []
+
+        def __init__(
+            self,
+            *,
+            service: object,
+            account_ids: list[int],
+            concurrency: int,
+            parent: object = None,
+        ) -> None:
+            self.service = service
+            self.account_ids = list(account_ids)
+            self.concurrency = concurrency
+            self.parent = parent
+            self.signals = MagicMock()
+            self.finished = MagicMock()
+            self.started = False
+            self._running = True
+            FakeWorker.created.append(self)
+
+        def start(self) -> None:
+            self.started = True
+
+        def isRunning(self) -> bool:  # noqa: N802 - Qt API name
+            return self._running
+
+        def deleteLater(self) -> None:  # noqa: N802 - Qt API name
+            return None
+
+        def cancel(self) -> None:
+            self._cancelled = True
+
+        def wait(self, _timeout: int) -> bool:
+            return True
+
+        def finish(self) -> None:
+            self._running = False
+
+    monkeypatch.setattr(account_window_module, "BalanceCheckWorker", FakeWorker)
+    return FakeWorker
+
+
+def test_start_balance_check_uses_one_worker_for_the_whole_batch(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    fake_worker = _install_fake_worker(monkeypatch)
+    window = AccountWindow(balance_check_service=MagicMock())
+    qtbot.addWidget(window)
+    window.view_model.model.set_items([make_item(i) for i in range(1, 13)])
+
+    window._start_balance_check(list(range(1, 13)))
+
+    assert len(fake_worker.created) == 1
+    worker = fake_worker.created[0]
+    assert worker.account_ids == list(range(1, 13))
+    assert worker.concurrency == 5
+    assert worker.started is True
+    assert window._checking_account_ids == set(range(1, 13))
+    assert window._pending_balance_ids == []
+    assert window._active_worker is worker
+
+
+def test_new_selection_waits_for_the_active_worker(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    fake_worker = _install_fake_worker(monkeypatch)
+    window = AccountWindow(balance_check_service=MagicMock())
+    qtbot.addWidget(window)
+    window.view_model.model.set_items([make_item(i) for i in range(1, 15)])
+
+    window._start_balance_check(list(range(1, 13)))
+    window._start_balance_check([13, 14])
+
+    assert len(fake_worker.created) == 1
+    assert window._pending_balance_ids == [13, 14]
+    assert window.view_model.model.item_at(12).view_state == ViewState.SYNCING
+
+    fake_worker.created[0].finish()
+    window._balance_finished(12, 12, 0)
+
+    assert len(fake_worker.created) == 2
+    assert fake_worker.created[1].account_ids == [13, 14]
+    assert window._pending_balance_ids == []
+    assert window._checking_account_ids == {13, 14}
+
+
+def test_batch_progress_releases_account_ids_immediately(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    from xbox_manager.core.entities import Account
+
+    fake_worker = _install_fake_worker(monkeypatch)
+    window = AccountWindow(balance_check_service=MagicMock())
+    qtbot.addWidget(window)
+    window.view_model.model.set_items([make_item(1), make_item(2)])
+    window._start_balance_check([1, 2])
+    window.view_model.model.mark_syncing([1, 2])
+
+    accounts = [
+        Account(identifier="u1@test.com", id=1, last_sync_status=SyncStatus.SUCCESS),
+        Account(identifier="u2@test.com", id=2, last_sync_status=SyncStatus.FAILED),
+    ]
+    window._batch_progress_update(accounts, 2, 2)
+
+    assert window._checking_account_ids == set()
+    assert window.progress.value() == 2
+    assert window.view_model.model.item_at(0).view_state != ViewState.SYNCING
+    assert fake_worker.created[0].started is True
 
 
 def test_start_balance_check_marks_rows_syncing_before_worker_runs(
@@ -390,19 +637,7 @@ def test_start_balance_check_marks_rows_syncing_before_worker_runs(
 ) -> None:
     from unittest.mock import MagicMock
 
-    from PySide6.QtCore import QRunnable, QThreadPool
-
-    import xbox_manager.ui.views.account_window as account_window_module
-
-    class FakeWorker(QRunnable):
-        def __init__(self, _service: object, _account_ids: list[int]) -> None:
-            super().__init__()
-            self.signals = MagicMock()
-
-        def run(self) -> None:
-            return None
-
-    monkeypatch.setattr(account_window_module, "BalanceCheckWorker", FakeWorker)
+    _install_fake_worker(monkeypatch)
     window = AccountWindow(balance_check_service=MagicMock())
     qtbot.addWidget(window)
     window.view_model.model.set_items([make_item(1), make_item(2)])
@@ -411,4 +646,3 @@ def test_start_balance_check_marks_rows_syncing_before_worker_runs(
 
     assert window.view_model.model.item_at(0).view_state == ViewState.SYNCING
     assert window.view_model.model.item_at(1).view_state != ViewState.SYNCING
-    QThreadPool.globalInstance().waitForDone(2000)

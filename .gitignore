@@ -38,6 +38,8 @@ htmlcov/
 *.sqlite3
 *.bin
 personal-info.txt
+message.txt
+*.local.txt
 
 # Logs
 *.log

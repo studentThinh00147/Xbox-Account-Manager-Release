@@ -37,7 +37,16 @@ class AccountTableModel(QAbstractTableModel):
     """Present one paginated account page to a QTableView."""
 
     selection_changed = Signal(object)
-    HEADERS = ("", "Email", "Tên hiển thị", "Quốc gia", "Số dư", "Trạng thái", "Thao tác")
+    HEADERS = (
+        "",
+        "Email",
+        "Mail Khôi phục / 2FA",
+        "Tên hiển thị",
+        "Quốc gia",
+        "Số dư",
+        "Trạng thái",
+        "Thao tác",
+    )
     STATE_LABELS: ClassVar[dict[ViewState, str]] = {
         ViewState.FRESH: "TỐT",
         ViewState.STALE: "CŨ",
@@ -46,6 +55,7 @@ class AccountTableModel(QAbstractTableModel):
         ViewState.NO_DATA: "CHƯA CHECK",
         ViewState.SYNCING: "ĐANG CHECK",
         ViewState.REQUIRES_2FA: "2FA",
+        ViewState.OTP_TIMEOUT: "LỖI OTP",
         ViewState.IP_RATE_LIMITED: "IP BAN",
         ViewState.ACCOUNT_LOCKED: "BLOCK",
         ViewState.INVALID_CREDENTIALS: "SAI PASS",
@@ -58,6 +68,7 @@ class AccountTableModel(QAbstractTableModel):
         ViewState.NO_DATA: "#667085",
         ViewState.SYNCING: "#175cd3",
         ViewState.REQUIRES_2FA: "#b54708",
+        ViewState.OTP_TIMEOUT: "#d92d20",
         ViewState.IP_RATE_LIMITED: "#c4320a",
         ViewState.ACCOUNT_LOCKED: "#b42318",
         ViewState.INVALID_CREDENTIALS: "#d92d20",
@@ -145,16 +156,16 @@ class AccountTableModel(QAbstractTableModel):
             )
         if role == Qt.ItemDataRole.DisplayRole:
             return self._display_value(item, column)
-        if column == 5 and role == Qt.ItemDataRole.ForegroundRole:
+        if column == 6 and role == Qt.ItemDataRole.ForegroundRole:
             return self.STATE_QCOLORS[item.view_state]
-        if column == 5 and role == Qt.ItemDataRole.DecorationRole:
+        if column == 6 and role == Qt.ItemDataRole.DecorationRole:
             return self.STATE_ICONS[item.view_state]
-        if column == 5 and role == Qt.ItemDataRole.ToolTipRole:
+        if column == 6 and role == Qt.ItemDataRole.ToolTipRole:
             return self._tooltip_value(item)
         if role == Qt.ItemDataRole.TextAlignmentRole:
-            if column == 0 or column == 3:
+            if column == 0 or column == 4:
                 return Qt.AlignmentFlag.AlignCenter
-            if column == 4:
+            if column == 5:
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         return None
 
@@ -251,8 +262,8 @@ class AccountTableModel(QAbstractTableModel):
             affected_rows.append(row)
         if not affected_rows:
             return
-        left = self.index(min(affected_rows), 4)
-        right = self.index(max(affected_rows), 6)
+        left = self.index(min(affected_rows), 5)
+        right = self.index(max(affected_rows), 7)
         self.dataChanged.emit(
             left,
             right,
@@ -296,6 +307,7 @@ class AccountTableModel(QAbstractTableModel):
                         country=item.country if item.country is not None else existing.country,
                         last_error_code=item.last_error_code,
                         last_error_message=item.last_error_message,
+                        mailbox_address=existing.mailbox_address,
                     )
                 affected_rows.append(row)
         if not affected_rows:
@@ -303,7 +315,7 @@ class AccountTableModel(QAbstractTableModel):
         min_row = min(affected_rows)
         max_row = max(affected_rows)
         left = self.index(min_row, 1)
-        right = self.index(max_row, 5)
+        right = self.index(max_row, 6)
         self.dataChanged.emit(
             left,
             right,
@@ -337,6 +349,9 @@ class AccountTableModel(QAbstractTableModel):
             ViewState.NO_DATA: "Chưa có dữ liệu số dư. Hãy chạy kiểm tra tài khoản.",
             ViewState.SYNCING: "Đang kiểm tra số dư, vui lòng chờ.",
             ViewState.REQUIRES_2FA: "Cần xác thực 2 lớp. Cấu hình email nhận mã OTP rồi thử lại.",
+            ViewState.OTP_TIMEOUT: (
+                "Không nhận được mã OTP từ hòm thư phụ hoặc mail phụ bị lệch/sai mật khẩu."
+            ),
             ViewState.IP_RATE_LIMITED: "IP bị giới hạn đăng nhập. Hãy chờ rồi thử lại sau.",
             ViewState.ACCOUNT_LOCKED: "Microsoft đã khóa hoặc yêu cầu khôi phục tài khoản.",
             ViewState.INVALID_CREDENTIALS: (
@@ -353,15 +368,17 @@ class AccountTableModel(QAbstractTableModel):
         if column == 1:
             return item.identifier
         if column == 2:
-            return item.display_name or "—"
+            return item.mailbox_address or "—"
         if column == 3:
-            return item.country or "—"
+            return item.display_name or "—"
         if column == 4:
+            return item.country or "—"
+        if column == 5:
             return (
                 "—"
                 if item.balance_amount is None
                 else f"{item.balance_amount:,.2f} {item.balance_currency or ''}".strip()
             )
-        if column == 5:
+        if column == 6:
             return AccountTableModel.STATE_LABELS[item.view_state]
-        return "" if column in (0, 6) else "—"
+        return "" if column in (0, 7) else "—"

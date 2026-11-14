@@ -95,6 +95,26 @@ class CurlCffiTransport:
         self._session: AsyncSession[Any] | None = None
         self._session_loop: asyncio.AbstractEventLoop | None = None
 
+    @staticmethod
+    async def _close_session(session: AsyncSession[Any]) -> None:
+        try:
+            await session.close()
+        except RuntimeError:
+            return
+
+    def _discard_session(self) -> None:
+        session = self._session
+        loop = self._session_loop
+        self._session = None
+        self._session_loop = None
+        if session is None:
+            return
+        if loop is not None and loop.is_running() and not loop.is_closed():
+            try:
+                _task = asyncio.run_coroutine_threadsafe(self._close_session(session), loop)
+            except RuntimeError:
+                return
+
     def _session_for_running_loop(self) -> AsyncSession[Any]:
         loop = asyncio.get_running_loop()
         if self._session is None:
@@ -105,6 +125,7 @@ class CurlCffiTransport:
             self._session_loop = loop
             return self._session
         if self._session_loop is not loop or self._session_loop.is_closed():
+            self._discard_session()
             self._session = AsyncSession(impersonate=self.impersonate)
             self._session_loop = loop
         return self._session
@@ -122,7 +143,13 @@ class CurlCffiTransport:
         merged_headers = dict(headers or {})
         if not any(k.lower() == "user-agent" for k in merged_headers):
             merged_headers["User-Agent"] = self.default_user_agent
-        response = await self._session_for_running_loop().request(
+        if cookies:
+            merged_headers["Cookie"] = "; ".join(f"{key}={value}" for key, value in cookies.items())
+        session = self._session_for_running_loop()
+        session_cookies = getattr(session, "cookies", None)
+        if session_cookies is not None and hasattr(session_cookies, "clear"):
+            session_cookies.clear()
+        response = await session.request(
             cast(
                 Literal[
                     "GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "TRACE", "PATCH", "QUERY"
@@ -132,17 +159,19 @@ class CurlCffiTransport:
             url,
             headers=merged_headers,
             data=data,
-            cookies=cookies,
             allow_redirects=follow_redirects,
             timeout=timeout,
         )
-        return HttpResponseDTO(
+        dto = HttpResponseDTO(
             response.status_code,
             dict(response.headers),
             response.text,
             dict(response.cookies.items()),
             str(response.url),
         )
+        if session_cookies is not None and hasattr(session_cookies, "clear"):
+            session_cookies.clear()
+        return dto
 
     async def close(self) -> None:
         session = self._session
@@ -150,7 +179,38 @@ class CurlCffiTransport:
         self._session_loop = None
         if session is None:
             return
+        await self._close_session(session)
+
+    def close_sync(self) -> None:
+        """Release the cached session from synchronous call sites."""
+        session = self._session
+        loop = self._session_loop
+        self._session = None
+        self._session_loop = None
+        if session is None:
+            return
         try:
-            await session.close()
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not None:
+            _task = running.create_task(self._close_session(session))
+            return
+        if loop is not None and not loop.is_closed():
+            if loop.is_running():
+                try:
+                    _thread_task = asyncio.run_coroutine_threadsafe(
+                        self._close_session(session), loop
+                    )
+                except RuntimeError:
+                    return
+                return
+            try:
+                loop.run_until_complete(self._close_session(session))
+            except RuntimeError:
+                return
+            return
+        try:
+            asyncio.run(self._close_session(session))
         except RuntimeError:
             return

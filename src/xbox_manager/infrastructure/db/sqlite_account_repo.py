@@ -254,29 +254,32 @@ class SqliteAccountRepository:
         sort_desc: bool = False,
     ) -> list[AccountListItemDTO]:
         columns = {
-            AccountSortField.ID: "id",
-            AccountSortField.IDENTIFIER: "identifier",
-            AccountSortField.DISPLAY_NAME: "display_name",
-            AccountSortField.COUNTRY: "country",
-            AccountSortField.BALANCE_AMOUNT: "balance_amount",
-            AccountSortField.BALANCE_UPDATED_AT: "balance_updated_at",
-            AccountSortField.LAST_SYNC_STATUS: "last_sync_status",
-            AccountSortField.CREATED_AT: "created_at",
-            AccountSortField.UPDATED_AT: "updated_at",
+            AccountSortField.ID: "accounts.id",
+            AccountSortField.IDENTIFIER: "accounts.identifier",
+            AccountSortField.DISPLAY_NAME: "accounts.display_name",
+            AccountSortField.COUNTRY: "accounts.country",
+            AccountSortField.BALANCE_AMOUNT: "accounts.balance_amount",
+            AccountSortField.BALANCE_UPDATED_AT: "accounts.balance_updated_at",
+            AccountSortField.LAST_SYNC_STATUS: "accounts.last_sync_status",
+            AccountSortField.CREATED_AT: "accounts.created_at",
+            AccountSortField.UPDATED_AT: "accounts.updated_at",
         }
         conditions, params = _filter_conditions(filter_dto)
         query = (
-            "SELECT id, identifier, display_name, country, tags, auth_state, balance_amount, "
-            "balance_currency, balance_updated_at, last_sync_status, last_error_code, "
-            "last_error_message, created_at, updated_at, "
-            "encrypted_password_blob IS NOT NULL AS has_password, "
-            "encrypted_secret_blob IS NOT NULL AS has_token FROM accounts"
+            "SELECT accounts.id, accounts.identifier, accounts.display_name, accounts.country, "
+            "accounts.tags, accounts.auth_state, accounts.balance_amount, "
+            "accounts.balance_currency, accounts.balance_updated_at, accounts.last_sync_status, "
+            "accounts.last_error_code, accounts.last_error_message, accounts.created_at, "
+            "accounts.updated_at, m.mailbox_address, "
+            "accounts.encrypted_password_blob IS NOT NULL AS has_password, "
+            "accounts.encrypted_secret_blob IS NOT NULL AS has_token FROM accounts "
+            "LEFT JOIN account_mail_credentials AS m ON m.account_id = accounts.id"
         )
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         direction = "DESC" if sort_desc else "ASC"
         order_by = (
-            f"balance_amount IS NULL ASC, balance_amount {direction}"
+            f"accounts.balance_amount IS NULL ASC, accounts.balance_amount {direction}"
             if sort_field == AccountSortField.BALANCE_AMOUNT
             else f"{columns[sort_field]} {direction}"
         )
@@ -305,6 +308,7 @@ class SqliteAccountRepository:
                     has_password=bool(row["has_password"]),
                     has_token=bool(row["has_token"]),
                     country=row["country"],
+                    mailbox_address=row["mailbox_address"],
                 )
                 for row in cursor.fetchall()
             ]

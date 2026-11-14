@@ -1,6 +1,9 @@
 """Coordinate manual balance checks for individual and multiple accounts."""
 
 import asyncio
+import inspect
+import logging
+import weakref
 from datetime import UTC, datetime
 from time import perf_counter
 from typing import Self
@@ -21,8 +24,11 @@ from xbox_manager.core.exceptions import (
 from xbox_manager.core.protocols import (
     BalanceCheckRepositoryProtocol,
     BalanceSourceProtocol,
+    OrderHistoryUseCaseProtocol,
 )
 from xbox_manager.core.value_objects import AuthState, BatchStatus, SyncStatus, TriggerType
+
+logger = logging.getLogger(__name__)
 
 
 class BalanceCheckService:
@@ -31,6 +37,7 @@ class BalanceCheckService:
     IMMEDIATE_WRITE_LIMIT = 5
     DEFAULT_CHUNK_SIZE = 50
     DEFAULT_FLUSH_INTERVAL_SECONDS = 1.0
+    DEFAULT_ORDER_CONCURRENCY = 3
 
     def __init__(
         self,
@@ -40,18 +47,65 @@ class BalanceCheckService:
         circuit_breaker: AccountCircuitBreaker | None = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         flush_interval_seconds: float = DEFAULT_FLUSH_INTERVAL_SECONDS,
+        order_history_service: OrderHistoryUseCaseProtocol | None = None,
+        order_concurrency: int = DEFAULT_ORDER_CONCURRENCY,
     ) -> None:
         self._repo = repository
         self._balance_source = balance_source
-        self._fast_semaphore = asyncio.Semaphore(max(1, fast_concurrency))
+        self._order_history_service = order_history_service
+        self._fast_concurrency = max(1, fast_concurrency)
+        self._fast_semaphores: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Semaphore
+        ] = weakref.WeakKeyDictionary()
+        self._order_concurrency = max(1, order_concurrency)
+        self._order_semaphores: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Semaphore
+        ] = weakref.WeakKeyDictionary()
         self._circuit_breaker = circuit_breaker or AccountCircuitBreaker()
         self._chunk_size = max(1, chunk_size)
         self._flush_interval_seconds = max(0.01, flush_interval_seconds)
+
+    @property
+    def _fast_semaphore(self) -> asyncio.Semaphore:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
+            return asyncio.Semaphore(self._fast_concurrency)
+        sem = self._fast_semaphores.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(self._fast_concurrency)
+            self._fast_semaphores[loop] = sem
+        return sem
+
+    @property
+    def _order_semaphore(self) -> asyncio.Semaphore:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
+            return asyncio.Semaphore(self._order_concurrency)
+        sem = self._order_semaphores.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(self._order_concurrency)
+            self._order_semaphores[loop] = sem
+        return sem
 
     async def close(self) -> None:
         close_method = getattr(self._balance_source, "close", None)
         if close_method is not None:
             await close_method()
+
+    async def close_session(self) -> None:
+        """Release per-batch browser sessions without disposing the HTTP client."""
+        close_session = getattr(self._balance_source, "close_session", None)
+        if close_session is None:
+            return
+        result = close_session()
+        if inspect.isawaitable(result):
+            await result
 
     async def __aenter__(self) -> Self:
         return self
@@ -80,9 +134,15 @@ class BalanceCheckService:
         elif isinstance(error, AccountRestrictedError):
             account.last_error_code = "ACCOUNT_LOCKED"
             account.last_error_message = "Tài khoản bị Microsoft khóa (/recover hoặc /abuse)."
-        elif isinstance(error, (StepUpRequiredError, OtpTimeoutError, UnsupportedProofTypeError)):
+        elif isinstance(error, OtpTimeoutError):
+            account.last_error_code = "OTP_TIMEOUT"
+            account.last_error_message = str(error) or "Quá thời gian nhận mã OTP từ hòm thư phụ."
+        elif isinstance(error, StepUpRequiredError):
             account.last_error_code = "REQUIRES_2FA"
-            account.last_error_message = "Yêu cầu xác thực 2 lớp (2FA/OTP)."
+            account.last_error_message = str(error) or "Yêu cầu xác thực 2 lớp (2FA/OTP)."
+        elif isinstance(error, UnsupportedProofTypeError):
+            account.last_error_code = "UNSUPPORTED_2FA"
+            account.last_error_message = str(error) or "Phương thức 2FA không được hỗ trợ tự động."
         elif isinstance(error, AuthenticationError):
             account.last_error_code = "INVALID_CREDENTIALS"
             account.last_error_message = "Mật khẩu Microsoft không chính xác."
@@ -116,13 +176,21 @@ class BalanceCheckService:
             self._repo.update(account)
         async with self._fast_semaphore:
             try:
-                amount, currency, source = await self._balance_source.fetch_balance(account)
+                async with asyncio.timeout(120.0):
+                    amount, currency, source = await self._balance_source.fetch_balance(account)
+            except TimeoutError:
+                return self._record_failure(
+                    account,
+                    TimeoutError("Quá thời gian kiểm tra tài khoản (timeout 120s)."),
+                    failures,
+                    write_through,
+                )
             except AccessDeniedError as error:
                 return self._record_failure(account, error, failures, write_through)
             except AuthenticationError as error:
                 account.auth_state = AuthState.NEEDS_REAUTH
                 return self._record_failure(account, error, failures, write_through)
-            except (BalanceApiUnavailableError, RateLimitedError, OSError, TimeoutError) as error:
+            except (BalanceApiUnavailableError, RateLimitedError, OSError) as error:
                 return self._record_failure(account, error, failures, write_through)
             except Exception as error:
                 return self._record_failure(account, error, failures, write_through)
@@ -141,8 +209,26 @@ class BalanceCheckService:
         account.last_sync_status = SyncStatus.SUCCESS
         account.last_error_code = None
         account.last_error_message = None
-        if write_through:
+        if write_through or self._order_history_service is not None:
             self._repo.update(account)
+        if self._order_history_service is not None and account.id is not None:
+            try:
+                async with self._order_semaphore:
+                    sync_for_account = getattr(
+                        self._order_history_service,
+                        "sync_order_history_for_account",
+                        None,
+                    )
+                    if callable(sync_for_account):
+                        await sync_for_account(account)
+                    else:
+                        await self._order_history_service.sync_order_history(account.id)
+            except Exception:
+                logger.warning(
+                    "Could not sync order history for account id %s after balance check.",
+                    account.id,
+                    exc_info=True,
+                )
         return account
 
     async def check_account(self, account_id: int) -> Account:

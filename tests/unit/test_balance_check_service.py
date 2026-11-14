@@ -66,8 +66,13 @@ class MemoryRepository:
 
 
 class MockBalanceSource:
-    def __init__(self, result: tuple[float | None, str | None, BalanceSource]) -> None:
+    def __init__(
+        self,
+        result: tuple[float | None, str | None, BalanceSource],
+        session_blob: bytes | None = None,
+    ) -> None:
         self.result = result
+        self.session_blob = session_blob
         self.error: Exception | None = None
         self.active = 0
         self.maximum_active = 0
@@ -85,7 +90,39 @@ class MockBalanceSource:
             raise self.error
         account.country = "us"
         account.display_name = "Player"
+        if self.session_blob is not None:
+            account.encrypted_secret_blob = self.session_blob
         return self.result
+
+
+class RecordingOrderHistory:
+    """Order-history use case double capturing in-memory account hand-off."""
+
+    def __init__(self, error: Exception | None = None, delay: float = 0.0) -> None:
+        self.error = error
+        self.delay = delay
+        self.accounts: list[Account] = []
+        self.active = 0
+        self.maximum_active = 0
+
+    def get_order_history(self, _account_id: int) -> list[object]:
+        return []
+
+    async def sync_order_history(self, _account_id: int) -> list[object]:
+        raise AssertionError("balance checks must use the in-memory account overload")
+
+    async def sync_order_history_for_account(self, account: Account) -> list[object]:
+        self.accounts.append(account)
+        self.active += 1
+        self.maximum_active = max(self.maximum_active, self.active)
+        try:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            if self.error is not None:
+                raise self.error
+            return []
+        finally:
+            self.active -= 1
 
 
 def make_account(account_id: int = 1) -> Account:
@@ -138,6 +175,73 @@ def test_failures_preserve_balance_and_set_failed_status(
     assert result.balance_currency == "USD"
     assert result.last_sync_status == SyncStatus.FAILED
     assert result.auth_state == expected_auth_state
+
+
+def test_success_hands_authenticated_account_to_order_history() -> None:
+    account = make_account()
+    repository = MemoryRepository([account])
+    source = MockBalanceSource(
+        (22.5, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API),
+        session_blob=b"fresh-session",
+    )
+    orders = RecordingOrderHistory()
+    service = BalanceCheckService(repository, source, order_history_service=orders)
+
+    result = asyncio.run(service.check_account(1))
+
+    assert result.last_sync_status == SyncStatus.SUCCESS
+    assert orders.accounts == [result]
+    assert orders.accounts[0].encrypted_secret_blob == b"fresh-session"
+    assert repository.get_by_id(1).encrypted_secret_blob == b"fresh-session"
+
+
+def test_order_history_failure_does_not_fail_the_balance_check() -> None:
+    account = make_account()
+    repository = MemoryRepository([account])
+    source = MockBalanceSource((22.5, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    orders = RecordingOrderHistory(error=RuntimeError("order API down"))
+    service = BalanceCheckService(repository, source, order_history_service=orders)
+
+    result = asyncio.run(service.check_account(1))
+
+    assert result.last_sync_status == SyncStatus.SUCCESS
+    assert result.balance_amount == 22.5
+    assert len(orders.accounts) == 1
+
+
+def test_order_history_sync_is_bounded_by_order_concurrency() -> None:
+    accounts = [make_account(index) for index in range(1, 13)]
+    repository = MemoryRepository(accounts)
+    source = MockBalanceSource((10.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    orders = RecordingOrderHistory(delay=0.01)
+    service = BalanceCheckService(
+        repository,
+        source,
+        fast_concurrency=10,
+        order_history_service=orders,
+        order_concurrency=3,
+    )
+
+    results = asyncio.run(service.check_accounts([account.id for account in accounts]))
+
+    assert len(results) == 12
+    assert len(orders.accounts) == 12
+    assert orders.maximum_active <= 3
+    assert orders.maximum_active >= 2
+
+
+def test_failed_balance_check_does_not_request_order_history() -> None:
+    account = make_account()
+    repository = MemoryRepository([account])
+    source = MockBalanceSource((None, None, BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API))
+    source.error = AuthenticationError("expired")
+    orders = RecordingOrderHistory()
+    service = BalanceCheckService(repository, source, order_history_service=orders)
+
+    result = asyncio.run(service.check_account(1))
+
+    assert result.last_sync_status == SyncStatus.FAILED
+    assert orders.accounts == []
 
 
 def test_check_accounts_deduplicates_ids_and_limits_fast_tasks() -> None:

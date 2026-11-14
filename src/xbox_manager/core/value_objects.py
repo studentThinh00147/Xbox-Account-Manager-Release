@@ -95,6 +95,7 @@ class ViewState(StrEnum):
     NEEDS_REAUTH = "NeedsReauth"
     ERROR = "Error"
     REQUIRES_2FA = "Requires2FA"
+    OTP_TIMEOUT = "OtpTimeout"
     IP_RATE_LIMITED = "IpRateLimited"
     ACCOUNT_LOCKED = "AccountLocked"
     INVALID_CREDENTIALS = "InvalidCredentials"
@@ -127,6 +128,7 @@ def evaluate_view_state(
             "IP_RATE_LIMITED": ViewState.IP_RATE_LIMITED,
             "ACCOUNT_LOCKED": ViewState.ACCOUNT_LOCKED,
             "REQUIRES_2FA": ViewState.REQUIRES_2FA,
+            "OTP_TIMEOUT": ViewState.OTP_TIMEOUT,
             "INVALID_CREDENTIALS": ViewState.INVALID_CREDENTIALS,
         }
         if last_error_code in failure_states:
