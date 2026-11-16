@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import weakref
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,11 +21,14 @@ from xbox_manager.core.exceptions import (
 )
 from xbox_manager.core.protocols import (
     BalanceSourceProtocol,
+    MailOtpProviderProtocol,
+    MailRepositoryProtocol,
     OrderHistorySourceProtocol,
     SecretStoreProtocol,
     SessionHarvesterProtocol,
 )
 from xbox_manager.core.value_objects import AuthState, BalanceSource
+from xbox_manager.infrastructure.mail.imap_otp_provider import ImapOtpProvider
 from xbox_manager.infrastructure.microsoft.auth_flow import MicrosoftAuthFlow
 from xbox_manager.infrastructure.microsoft.cooldown import HostCooldownTracker, parse_retry_after
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage
@@ -61,8 +65,9 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol, OrderHistorySourceProtocol)
         jitter: JitterPolicy | None = None,
         harvester: SessionHarvesterProtocol | None = None,
         cooldown_tracker: HostCooldownTracker | None = None,
-        slow_concurrency: int = 3,
+        slow_concurrency: int = 5,
         auto_enrich_profile: bool = False,
+        mail_repository: MailRepositoryProtocol | None = None,
     ) -> None:
         self.secret_store = secret_store
         self.transport = transport
@@ -70,9 +75,32 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol, OrderHistorySourceProtocol)
         self.cooldown_tracker = cooldown_tracker or HostCooldownTracker()
         self.auth_flow = MicrosoftAuthFlow(transport, self.jitter, self.cooldown_tracker)
         self.harvester = harvester
-        self._slow_semaphore = asyncio.Semaphore(max(1, slow_concurrency))
+        self.mail_repository = mail_repository
+        self.otp_provider: MailOtpProviderProtocol | None = (
+            ImapOtpProvider(repository=mail_repository, secret_store=secret_store)
+            if mail_repository is not None
+            else None
+        )
+        self._slow_concurrency = max(1, slow_concurrency)
+        self._slow_semaphores: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Semaphore
+        ] = weakref.WeakKeyDictionary()
         self.auto_enrich_profile = auto_enrich_profile
         self.flow_audit: FlowAudit = FlowAudit()
+
+    @property
+    def _slow_semaphore(self) -> asyncio.Semaphore:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
+            return asyncio.Semaphore(self._slow_concurrency)
+        sem = self._slow_semaphores.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(self._slow_concurrency)
+            self._slow_semaphores[loop] = sem
+        return sem
 
     def _load_session(self, account: Account) -> MicrosoftSessionData:
         if account.encrypted_secret_blob is None:
@@ -263,6 +291,17 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol, OrderHistorySourceProtocol)
         self, account: Account, session: MicrosoftSessionData, password: str
     ) -> None:
         if self.harvester is not None:
+            if self.mail_repository is not None and account.id is not None:
+                credential = self.mail_repository.get_credential(account.id)
+                if credential is not None:
+                    session.cookies = await self.harvester.harvest_session(
+                        account.identifier,
+                        password,
+                        recovery_email=credential.mailbox_address,
+                        otp_credential=credential,
+                        otp_provider=self.otp_provider,
+                    )
+                    return
             session.cookies = await self.harvester.harvest_session(account.identifier, password)
             return
         ppft, url_post, cookies = await self.auth_flow.initialize_login_session()
@@ -391,6 +430,11 @@ class MicrosoftBalanceAdapter(BalanceSourceProtocol, OrderHistorySourceProtocol)
             orders = await self._fetch_all_transactions(refreshed_token)
         self._store_session(account, session)
         return orders
+
+    async def close_session(self) -> None:
+        """Close only the browser session while keeping the HTTP transport reusable."""
+        if self.harvester is not None:
+            await self.harvester.close()
 
     async def close(self) -> None:
         try:

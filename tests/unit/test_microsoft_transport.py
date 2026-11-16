@@ -250,11 +250,43 @@ class TestCurlCffiTransport:
         assert call["headers"] == {
             "Referer": "https://login.live.com/",
             "User-Agent": DEFAULT_CHROME_USER_AGENT,
+            "Cookie": "MSPRequ=abc",
         }
         assert call["data"] == "login=user"
-        assert call["cookies"] == {"MSPRequ": "abc"}
+        assert "cookies" not in call
         assert call["allow_redirects"] is True
         assert call["timeout"] == 7.5
+
+    def test_cookies_are_serialized_into_a_request_header(self) -> None:
+        fake_session = _FakeAsyncSession(_FakeCurlResponse(status_code=200))
+        transport = CurlCffiTransport()
+        transport._session = cast(AsyncSession[Any], fake_session)
+
+        try:
+            asyncio.run(
+                transport.request(
+                    "GET",
+                    "https://login.live.com/",
+                    cookies={"MSPRequ": "abc", "MSPAuth": "def"},
+                )
+            )
+        finally:
+            asyncio.run(transport.close())
+
+        call = fake_session.calls[0]
+        assert call["headers"]["Cookie"] == "MSPRequ=abc; MSPAuth=def"
+        assert "cookies" not in call
+
+    def test_close_sync_releases_the_cached_session(self) -> None:
+        fake_session = _FakeAsyncSession(_FakeCurlResponse(status_code=200))
+        transport = CurlCffiTransport()
+        transport._session = cast(AsyncSession[Any], fake_session)
+
+        transport.close_sync()
+
+        assert transport._session is None
+        assert transport._session_loop is None
+        assert fake_session.closed is True
 
 
 @pytest.mark.unit

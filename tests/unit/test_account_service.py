@@ -1572,8 +1572,8 @@ class TestAccountPasswordUseCases:
         assert restored is not None
         assert restored.display_name == "Restored Player"
         assert restored.country == "US"
-        assert restored.balance_amount == 25.75
-        assert restored.balance_currency == "USD"
+        assert restored.balance_amount is None
+        assert restored.balance_currency is None
         assert restored.last_sync_status == SyncStatus.SUCCESS
         fallback = service.get_by_identifier("fallback@outlook.com")
         assert fallback is not None

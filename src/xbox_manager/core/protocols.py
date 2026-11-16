@@ -4,6 +4,7 @@ Pure Python with zero external framework dependencies.
 Uses typing.Protocol and @runtime_checkable for dependency inversion.
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
@@ -12,8 +13,14 @@ from xbox_manager.core.dto import (
     AccountFilterDTO,
     AccountListItemDTO,
     MailAccountCredential,
+    MailConnectionTestResult,
+    MailDomainDiscoveryReport,
+    MailHostProposalDTO,
     MailServerConfig,
+    MailServerConfigInputDTO,
+    MailServerConfigListItemDTO,
     OrderTransactionDTO,
+    UnconfiguredMailDomainDTO,
 )
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.value_objects import AccountSortField, AuthState, BalanceSource, SyncStatus
@@ -156,6 +163,10 @@ class OrderHistoryUseCaseProtocol(Protocol):
         """Fetch upstream transactions, persist them, and return the result."""
         ...
 
+    async def sync_order_history_for_account(self, account: Account) -> list[OrderTransactionDTO]:
+        """Sync transactions using an already-authenticated in-memory account."""
+        ...
+
 
 @runtime_checkable
 class AccountRepositoryProtocol(
@@ -217,6 +228,13 @@ class MailOtpProviderProtocol(Protocol):
         timeout_seconds: float = 30.0,
     ) -> str | None: ...
 
+    async def fetch_otp_or_raise(
+        self,
+        credential: MailAccountCredential,
+        requested_at: datetime,
+        timeout_seconds: float = 30.0,
+    ) -> str: ...
+
 
 @runtime_checkable
 class SessionHarvesterProtocol(Protocol):
@@ -257,3 +275,83 @@ class MailRepositoryProtocol(Protocol):
     def get_mailbox_password(self, account_id: int) -> str | None: ...
 
     def delete_credential(self, account_id: int) -> bool: ...
+
+
+@runtime_checkable
+class MailServerConfigReaderProtocol(Protocol):
+    """Read-only port for mail server configuration records."""
+
+    def get_server_config(self, config_id: int) -> MailServerConfig | None: ...
+
+    def get_server_config_by_domain(self, domain: str) -> MailServerConfig | None: ...
+
+    def list_server_configs(self, enabled_only: bool = False) -> list[MailServerConfig]: ...
+
+    def list_server_config_items(
+        self, query: str | None = None
+    ) -> list[MailServerConfigListItemDTO]: ...
+
+    def list_unconfigured_domains(self) -> list[UnconfiguredMailDomainDTO]: ...
+
+    def count_credentials_by_domain(self, domain: str) -> int: ...
+
+
+@runtime_checkable
+class MailServerConfigRepositoryProtocol(MailServerConfigReaderProtocol, Protocol):
+    """Write port for mail server configuration records."""
+
+    def create_server_config(self, config: MailServerConfig) -> MailServerConfig: ...
+
+    def update_server_config(self, config: MailServerConfig) -> MailServerConfig: ...
+
+    def set_server_config_enabled(
+        self, config_id: int, enabled: bool
+    ) -> MailServerConfig | None: ...
+
+    def delete_server_config(self, config_id: int) -> bool: ...
+
+    def upsert_server_configs(
+        self, configs: Sequence[MailServerConfig]
+    ) -> list[MailServerConfig]: ...
+
+    def insert_server_configs_ignore_existing(
+        self, configs: Sequence[MailServerConfig]
+    ) -> list[MailServerConfig]: ...
+
+
+@runtime_checkable
+class MailConnectionProbeProtocol(Protocol):
+    """Port for checking DNS, TCP, TLS, and IMAP greeting availability."""
+
+    def test(self, host: str, port: int) -> MailConnectionTestResult: ...
+
+
+@runtime_checkable
+class MailDomainDiscoveryProtocol(Protocol):
+    """Port for building mail server configuration proposals."""
+
+    def build_report(self, auto_create: bool | None = None) -> MailDomainDiscoveryReport: ...
+
+    def proposals_for_domains(self, domains: Sequence[str]) -> list[MailHostProposalDTO]: ...
+
+
+class MailServerConfigUseCaseProtocol(Protocol):
+    """Application-level mail server configuration use cases."""
+
+    def list_configs(self, query: str | None = None) -> list[MailServerConfigListItemDTO]: ...
+
+    def get_config(self, config_id: int) -> MailServerConfig: ...
+
+    def create_config(self, input_dto: MailServerConfigInputDTO) -> MailServerConfig: ...
+
+    def update_config(
+        self, config_id: int, input_dto: MailServerConfigInputDTO
+    ) -> MailServerConfig: ...
+
+    def set_enabled(self, config_id: int, enabled: bool) -> MailServerConfig: ...
+
+    def delete_config(self, config_id: int) -> None: ...
+
+    def test_connection(self, input_dto: MailServerConfigInputDTO) -> MailConnectionTestResult: ...
+
+    def discovery_report(self, auto_create: bool = True) -> MailDomainDiscoveryReport: ...

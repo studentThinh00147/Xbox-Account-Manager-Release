@@ -81,7 +81,7 @@ class TestUIPerformanceBenchmarks:
                     if column == 5:
                         populated_large_model.data(index, Qt.ItemDataRole.ForegroundRole)
                         populated_large_model.data(index, Qt.ItemDataRole.DecorationRole)
-                action_index = populated_large_model.index(row, 6)
+                action_index = populated_large_model.index(row, 7)
                 delegate.paint(painter, option, action_index)
 
         elapsed = _median_milliseconds(_render_frame, rounds=9)
@@ -94,18 +94,18 @@ class TestUIPerformanceBenchmarks:
         populated_large_model: AccountTableModel,
     ) -> None:
         first_color = populated_large_model.data(
-            populated_large_model.index(0, 5), Qt.ItemDataRole.ForegroundRole
+            populated_large_model.index(0, 6), Qt.ItemDataRole.ForegroundRole
         )
         second_color = populated_large_model.data(
-            populated_large_model.index(0, 5), Qt.ItemDataRole.ForegroundRole
+            populated_large_model.index(0, 6), Qt.ItemDataRole.ForegroundRole
         )
         assert first_color is second_color
 
         first_icon = populated_large_model.data(
-            populated_large_model.index(0, 5), Qt.ItemDataRole.DecorationRole
+            populated_large_model.index(0, 6), Qt.ItemDataRole.DecorationRole
         )
         second_icon = populated_large_model.data(
-            populated_large_model.index(0, 5), Qt.ItemDataRole.DecorationRole
+            populated_large_model.index(0, 6), Qt.ItemDataRole.DecorationRole
         )
         assert first_icon is second_icon
 
@@ -138,7 +138,7 @@ class TestUIPerformanceBenchmarks:
         )
 
         assert elapsed < 5.0, f"Batch update of 50 accounts took {elapsed:.2f}ms"
-        assert populated_large_model.data(populated_large_model.index(0, 4)) == "99.99 USD"
+        assert populated_large_model.data(populated_large_model.index(0, 5)) == "99.99 USD"
 
     def test_debounced_search_timer_interaction(
         self,

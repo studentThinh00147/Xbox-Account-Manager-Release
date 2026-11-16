@@ -11,6 +11,7 @@ from xbox_manager.core.exceptions import MailAuthError, MailServerError
 from xbox_manager.infrastructure.mail import imap_client as imap_client_module
 from xbox_manager.infrastructure.mail.imap_client import (
     ImapClient,
+    create_imap_ssl_context,
     format_imap_date,
     utc_today,
 )
@@ -68,6 +69,33 @@ class FakeImapConnection:
         return "BYE", [b"bye"]
 
 
+class FakeSocket:
+    def __init__(self) -> None:
+        self.timeout: float | None = None
+        self.closed = False
+
+    def settimeout(self, value: float) -> None:
+        self.timeout = value
+
+    def shutdown(self, _how: int) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeImapConnectionWithSocket(FakeImapConnection):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        ssl_context: object = None,
+        timeout: float | None = None,
+    ) -> None:
+        super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
+        self.sock = FakeSocket()
+
+
 def _patch_connection(
     monkeypatch: pytest.MonkeyPatch, connection: type[FakeImapConnection]
 ) -> None:
@@ -114,6 +142,23 @@ class TestImapClientCommands:
         )
         assert connection.logged_out
         assert client.is_connected is False
+
+    def test_connect_applies_timeout_to_the_blocking_socket(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_connection(monkeypatch, FakeImapConnectionWithSocket)
+
+        async def scenario() -> ImapClient:
+            client = ImapClient("mail.example.test", 993, timeout=7.5)
+            await client.connect()
+            return client
+
+        client = asyncio.run(scenario())
+
+        connection = FakeImapConnectionWithSocket.instances[0]
+        assert connection.sock is not None
+        assert connection.sock.timeout == 7.5
+        asyncio.run(client.logout())
 
     def test_async_context_manager_connects_and_logs_out(
         self, monkeypatch: pytest.MonkeyPatch
@@ -232,3 +277,14 @@ class TestImapHelpers:
 
         assert _parse_search_uids([b"1 2 2 abc", b"3"]) == ["1", "2", "3"]
         assert _parse_search_uids(None) == []
+
+    def test_create_imap_ssl_context_verify_modes(self) -> None:
+        import ssl
+
+        insecure_ctx = create_imap_ssl_context(verify_ssl=False)
+        assert insecure_ctx.check_hostname is False
+        assert insecure_ctx.verify_mode == ssl.CERT_NONE
+
+        secure_ctx = create_imap_ssl_context(verify_ssl=True)
+        assert secure_ctx.check_hostname is True
+        assert secure_ctx.verify_mode == ssl.CERT_REQUIRED

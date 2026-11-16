@@ -168,6 +168,15 @@ class CredentialLineParser:
         matches = list(self._email_pattern.finditer(line))
         if not matches:
             return None
+        balance_matches = list(
+            re.finditer(r"(?<!\S)\d+(?:[.,]\d+)?(?!\S)", line)
+        )
+        if len(balance_matches) != 1:
+            return None
+        try:
+            balance_amount = Decimal(balance_matches[0].group(0).replace(",", "."))
+        except InvalidOperation:
+            return None
 
         microsoft_match = next(
             (
@@ -188,7 +197,6 @@ class CredentialLineParser:
             None,
         )
 
-        balance_amount: Decimal | None = None
         passwords: dict[int, str] = {}
         selected_matches = [microsoft_match]
         if mailbox_match is not None:
@@ -200,10 +208,8 @@ class CredentialLineParser:
                 matches[match_index + 1].start() if match_index + 1 < len(matches) else len(line)
             )
             segment = line[selected_match.end() : segment_end]
-            password, segment_balance = self._extract_trailing_balance(segment)
+            password = self._remove_balance_token(segment, balance_matches[0].group(0))
             passwords[id(selected_match)] = password
-            if balance_amount is None and segment_balance is not None:
-                balance_amount = segment_balance
 
         microsoft_password = passwords[id(microsoft_match)]
         if not microsoft_password:
@@ -242,6 +248,16 @@ class CredentialLineParser:
         except InvalidOperation:
             return cls._trim_boundary_separators(candidate), None
         return cls._trim_boundary_separators(candidate[: match.start()]), balance
+
+    @classmethod
+    def _remove_balance_token(cls, segment: str, balance_token: str) -> str:
+        cleaned = re.sub(
+            rf"(?<!\S){re.escape(balance_token)}(?!\S)",
+            "",
+            segment,
+            count=1,
+        )
+        return cls._trim_boundary_separators(cleaned)
 
     @staticmethod
     def _trim_boundary_separators(value: str) -> str:

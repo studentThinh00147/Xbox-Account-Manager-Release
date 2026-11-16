@@ -35,9 +35,16 @@ class TestMailServerConfig:
         assert config.created_at.tzinfo == UTC
         assert config.updated_at.tzinfo == UTC
 
-    def test_rejects_non_ssl_port(self) -> None:
+    @pytest.mark.parametrize("port", [1, 143, 993, 65535])
+    def test_accepts_ports_within_valid_range(self, port: int) -> None:
+        config = MailServerConfig(domain="example.test", mail_host="mail.example.test", port=port)
+
+        assert config.port == port
+
+    @pytest.mark.parametrize("port", [0, -1, 65536])
+    def test_rejects_ports_outside_valid_range(self, port: int) -> None:
         with pytest.raises(ValidationError):
-            MailServerConfig(domain="example.test", mail_host="mail.example.test", port=143)
+            MailServerConfig(domain="example.test", mail_host="mail.example.test", port=port)
 
     def test_rejects_disabled_ssl(self) -> None:
         with pytest.raises(ValidationError):

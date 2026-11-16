@@ -79,8 +79,8 @@ class TestSqliteMigrations:
         cursor.close()
         conn.close()
 
-    def test_target_schema_version_is_seven(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 7
+    def test_target_schema_version_is_eight(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 8
 
     def test_fresh_schema_contains_reconciliation_columns(self) -> None:
         conn = sqlite3.connect(":memory:")
@@ -118,6 +118,7 @@ class TestSqliteMigrations:
         initialize_database(conn)
 
         assert PASSWORD_COLUMN in _account_columns(conn)
+        assert {"last_error_code", "last_error_message"} <= _account_columns(conn)
 
         cursor = conn.cursor()
         cursor.execute("PRAGMA table_info(accounts);")

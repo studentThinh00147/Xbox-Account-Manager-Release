@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 7
+TARGET_SCHEMA_VERSION = 8
 
 MAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -316,6 +316,10 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 "CREATE INDEX IF NOT EXISTS idx_accounts_reconciliation_status "
                 "ON accounts(reconciliation_status);"
             )
+            if "last_error_code" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_code TEXT NULL;")
+            if "last_error_message" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_message TEXT NULL;")
             cursor.execute("PRAGMA user_version = 7;")
             conn.commit()
         except sqlite3.Error as exc:
@@ -323,6 +327,32 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to upgrade database schema from version 6 to version 7",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 7:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            columns = get_account_columns(conn)
+            if "imported_at" not in columns:
+                cursor.execute(
+                    "ALTER TABLE accounts ADD COLUMN imported_at TEXT NULL;"
+                )
+                cursor.execute(
+                    "UPDATE accounts SET imported_at = created_at WHERE imported_at IS NULL;"
+                )
+            if "received_at" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN received_at TEXT NULL;")
+            cursor.execute("PRAGMA user_version = 8;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 7 to version 8",
                 safe_details=str(exc),
             ) from exc
         finally:

@@ -1,6 +1,7 @@
 """Unit tests for the IMAP OTP provider against fake IMAP servers."""
 
 import asyncio
+import contextlib
 import time
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -14,7 +15,14 @@ from xbox_manager.core.exceptions import (
     OtpTimeoutError,
 )
 from xbox_manager.core.protocols import MailOtpProviderProtocol
-from xbox_manager.infrastructure.mail.imap_otp_provider import ImapOtpProvider
+from xbox_manager.infrastructure.mail import imap_otp_provider
+from xbox_manager.infrastructure.mail.imap_otp_provider import (
+    GOLDEN_POLL_INTERVAL_SECONDS,
+    GOLDEN_WINDOW_SECONDS,
+    MIN_POLL_DELAY_SECONDS,
+    TAIL_POLL_INTERVAL_SECONDS,
+    ImapOtpProvider,
+)
 from xbox_manager.infrastructure.mail.otp_parser import MICROSOFT_SENDER_DOMAIN
 from xbox_manager.infrastructure.security.dpapi_store import DevFallbackSecretStore
 
@@ -362,6 +370,155 @@ class TestImapOtpProviderConcurrency:
 
         assert first is not second
         assert first is same_first
+
+    def test_semaphore_wait_does_not_consume_polling_timeout(self) -> None:
+        """When slot is delayed, polling timeout only begins after acquiring slot."""
+
+        class TimedImapClient(FakeImapClient):
+            async def search_uids(self, _sender: str, _since: object) -> list[str]:
+                await asyncio.sleep(0.04)
+                return []
+
+        def factory(host: str, port: int, timeout: float) -> TimedImapClient:
+            return TimedImapClient(host, port, timeout)
+
+        provider = ImapOtpProvider(
+            client_factory=factory,
+            max_concurrency=1,
+            poll_interval=0.01,
+        )
+
+        async def scenario() -> list[str | None]:
+            t1 = asyncio.create_task(
+                provider.fetch_otp(_credential(), datetime.now(UTC), timeout_seconds=0.1)
+            )
+            await asyncio.sleep(0.01)
+            t2 = asyncio.create_task(
+                provider.fetch_otp(_credential(), datetime.now(UTC), timeout_seconds=0.1)
+            )
+            return await asyncio.gather(t1, t2)
+
+        results = asyncio.run(scenario())
+        assert len(results) == 2
+
+    def test_queue_wait_timeout_fails_fast_without_creating_a_client(self) -> None:
+        """A saturated host must not consume the OTP timeout or open a session."""
+
+        class HangingImapClient(FakeImapClient):
+            async def search_uids(self, _sender: str, _since: object) -> list[str]:
+                await asyncio.sleep(5.0)
+                return []
+
+        created: list[HangingImapClient] = []
+
+        def factory(host: str, port: int, timeout: float) -> HangingImapClient:
+            client = HangingImapClient(host, port, timeout)
+            created.append(client)
+            return client
+
+        provider = ImapOtpProvider(
+            client_factory=factory,
+            max_concurrency=1,
+            poll_interval=0.01,
+            initial_delay=0.0,
+            queue_wait_timeout=0.05,
+        )
+
+        async def scenario() -> str | None:
+            holder = asyncio.create_task(
+                provider.fetch_otp(_credential(), datetime.now(UTC), timeout_seconds=5.0)
+            )
+            await asyncio.sleep(0.02)
+            try:
+                return await provider.fetch_otp(
+                    _credential(), datetime.now(UTC), timeout_seconds=1.0
+                )
+            finally:
+                holder.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await holder
+
+        assert asyncio.run(scenario()) is None
+        assert len(created) == 1
+        assert [call[0] for call in created[0].calls[:3]] == ["connect", "login", "select"]
+
+
+@pytest.mark.unit
+class TestImapOtpProviderAdaptivePolling:
+    def test_golden_window_uses_tight_interval_and_jitter(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            imap_otp_provider.random,
+            "uniform",
+            lambda _low, high: high,
+        )
+        provider = ImapOtpProvider(client_factory=ClientFactorySpy())
+
+        delay = provider._poll_delay(0.0)
+
+        assert delay == pytest.approx(GOLDEN_POLL_INTERVAL_SECONDS + 0.3)
+
+    def test_tail_phase_backs_off_after_golden_window(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            imap_otp_provider.random,
+            "uniform",
+            lambda _low, high: high,
+        )
+        provider = ImapOtpProvider(client_factory=ClientFactorySpy())
+
+        golden_edge = provider._poll_delay(GOLDEN_WINDOW_SECONDS - 0.001)
+        tail = provider._poll_delay(GOLDEN_WINDOW_SECONDS)
+
+        assert golden_edge == pytest.approx(GOLDEN_POLL_INTERVAL_SECONDS + 0.3)
+        assert tail == pytest.approx(TAIL_POLL_INTERVAL_SECONDS + 0.5)
+
+    def test_delay_never_drops_below_minimum(self, monkeypatch) -> None:
+        monkeypatch.setattr(
+            imap_otp_provider.random,
+            "uniform",
+            lambda _low, _high: -10.0,
+        )
+        provider = ImapOtpProvider(client_factory=ClientFactorySpy())
+
+        assert provider._poll_delay(0.0) == MIN_POLL_DELAY_SECONDS
+        assert provider._poll_delay(GOLDEN_WINDOW_SECONDS) == MIN_POLL_DELAY_SECONDS
+
+    def test_explicit_poll_interval_disables_adaptive_phases(self) -> None:
+        provider = ImapOtpProvider(client_factory=ClientFactorySpy(), poll_interval=0.25)
+
+        assert provider._poll_delay(0.0) == 0.25
+        assert provider._poll_delay(GOLDEN_WINDOW_SECONDS * 10) == 0.25
+
+    def test_initial_silence_delays_the_first_search(self) -> None:
+        search_times: list[float] = []
+
+        class TimedSearchClient(FakeImapClient):
+            async def search_uids(self, sender: str, since: object) -> list[str]:
+                search_times.append(time.monotonic())
+                return await super().search_uids(sender, since)
+
+        created: list[TimedSearchClient] = []
+
+        def factory(host: str, port: int, timeout: float) -> TimedSearchClient:
+            client = TimedSearchClient(host, port, timeout)
+            created.append(client)
+            return client
+
+        provider = ImapOtpProvider(
+            client_factory=factory,
+            initial_delay=0.05,
+            poll_interval=0.01,
+        )
+        started = time.monotonic()
+
+        result = asyncio.run(
+            provider.fetch_otp(_credential(), datetime.now(UTC), timeout_seconds=0.12)
+        )
+
+        assert result is None
+        assert search_times
+        assert search_times[0] - started >= 0.04
+        assert created[0].calls[2] == ("select", "INBOX")
+        assert created[0].calls[3][0] == "search"
 
 
 @pytest.mark.unit

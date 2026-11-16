@@ -60,6 +60,45 @@ class AccountService:
     def repository(self) -> AccountRepositoryProtocol:
         return self._repo
 
+    @property
+    def mail_repository(self) -> MailRepositoryProtocol | None:
+        return self._mail_repository
+
+    def get_mailbox_credential(self, account_id: int) -> MailAccountCredential | None:
+        if self._mail_repository is None:
+            return None
+        return self._mail_repository.get_credential(account_id)
+
+    def get_mailbox_password(self, account_id: int) -> str | None:
+        if self._mail_repository is None:
+            return None
+        return self._mail_repository.get_mailbox_password(account_id)
+
+    def save_mailbox_credential(
+        self,
+        account_id: int,
+        mailbox_address: str,
+        password: str | None = None,
+    ) -> MailAccountCredential | None:
+        if self._mail_repository is None:
+            return None
+        existing = self._mail_repository.get_credential(account_id)
+        if password:
+            cred = MailAccountCredential(
+                account_id=account_id,
+                mailbox_address=mailbox_address,
+                password=password,
+            )
+            return self._mail_repository.save_credential(cred)
+        if existing is not None and existing.encrypted_mail_password_blob is not None:
+            cred = MailAccountCredential(
+                account_id=account_id,
+                mailbox_address=mailbox_address,
+                encrypted_mail_password_blob=existing.encrypted_mail_password_blob,
+            )
+            return self._mail_repository.save_credential(cred)
+        return None
+
     def create_account(self, dto: AccountCreateDTO) -> Account:
         """Validate and persist a new account with secure default state."""
         identifier = dto.identifier.strip().lower()
@@ -79,6 +118,7 @@ class AccountService:
             note=dto.note,
             tags=dto.tags,
             balance_amount=None,
+            initial_balance=dto.initial_balance,
             balance_currency=None,
             auth_state=AuthState.NOT_AUTHENTICATED,
             encrypted_password_blob=encrypted_password_blob,
@@ -135,6 +175,7 @@ class AccountService:
         display_name = existing.display_name if dto.display_name is UNSET else dto.display_name
         note = existing.note if dto.note is UNSET else dto.note
         tags = existing.tags if dto.tags is UNSET else dto.tags
+        received_at = existing.received_at if dto.received_at is UNSET else dto.received_at
         self._validate_fields(display_name, note, tags)
         password_blob = (
             self._encrypt_password(dto.password)
@@ -146,6 +187,9 @@ class AccountService:
         if dto.password is not UNSET:
             self._repo.update_password_blob(account_id, password_blob)
         updated_account = self.get_account(account_id)
+        if dto.received_at is not UNSET:
+            updated_account.received_at = received_at
+            self._repo.update(updated_account)
         self._logger.info("Updated account %s", mask_email(updated_account.identifier))
         return updated_account
 
@@ -269,6 +313,8 @@ class AccountService:
                     display_name=dto.display_name,
                     note=dto.note,
                     tags=dto.tags,
+                    initial_balance=dto.initial_balance,
+                    received_at=dto.received_at,
                     encrypted_password_blob=encrypted_password_blob,
                     balance_amount=None,
                     balance_currency=None,
@@ -355,19 +401,19 @@ class AccountService:
             except ValidationError as exc:
                 error_lines.append(f"Row {index}: {exc.message}")
                 continue
-            balance_amount = (
-                float(parsed_line.balance_amount)
-                if parsed_line.balance_amount is not None
-                else None
-            )
             accounts_to_create.append(
                 Account(
                     identifier=identifier,
                     display_name=parsed_line.display_name,
                     country=parsed_line.country,
                     encrypted_password_blob=encrypted_password_blob,
-                    balance_amount=balance_amount,
-                    balance_currency="USD" if balance_amount is not None else None,
+                    balance_amount=None,
+                    initial_balance=(
+                        float(parsed_line.balance_amount)
+                        if parsed_line.balance_amount is not None
+                        else None
+                    ),
+                    balance_currency=None,
                     auth_state=AuthState.NOT_AUTHENTICATED,
                     last_sync_status=self._normalize_sync_status(parsed_line.status),
                 )

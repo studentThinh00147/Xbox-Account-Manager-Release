@@ -131,6 +131,41 @@ def test_sync_order_history_raises_when_account_is_missing() -> None:
     assert repo.save_calls == []
 
 
+def test_sync_order_history_for_account_uses_in_memory_session_without_lookup() -> None:
+    """The authenticated account must be used directly to avoid a second login."""
+    account = Account(
+        identifier="player@outlook.com",
+        id=7,
+        encrypted_secret_blob=b"fresh-session",
+    )
+    orders = [_order("order-1")]
+    repo = FakeOrderRepository()
+    source = FakeOrderSource(orders)
+    reader = FakeAccountReader(Account(identifier="stale@outlook.com", id=7))
+    service = OrderHistoryService(repo, reader, source)
+
+    result = asyncio.run(service.sync_order_history_for_account(account))
+
+    assert result == orders
+    assert source.fetched_accounts == [account]
+    assert source.fetched_accounts[0].encrypted_secret_blob == b"fresh-session"
+    assert reader.requested_ids == []
+    assert repo.save_calls == [(7, orders)]
+
+
+def test_sync_order_history_for_account_without_id_skips_upstream() -> None:
+    account = Account(identifier="unsaved@outlook.com")
+    repo = FakeOrderRepository()
+    source = FakeOrderSource([_order("order-1")])
+    service = _service(repo, account, source)
+
+    result = asyncio.run(service.sync_order_history_for_account(account))
+
+    assert result == []
+    assert source.fetched_accounts == []
+    assert repo.save_calls == []
+
+
 def test_sync_order_history_propagates_upstream_errors_without_saving() -> None:
     repo = FakeOrderRepository()
     source = FakeOrderSource([_order("order-1")], error=RuntimeError("upstream down"))

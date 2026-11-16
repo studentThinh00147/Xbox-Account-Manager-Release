@@ -53,6 +53,10 @@ class TestEnums:
         assert ViewState.STALE.value == "Stale"
         assert ViewState.NEEDS_REAUTH.value == "NeedsReauth"
         assert ViewState.ERROR.value == "Error"
+        assert ViewState.REQUIRES_2FA.value == "Requires2FA"
+        assert ViewState.IP_RATE_LIMITED.value == "IpRateLimited"
+        assert ViewState.ACCOUNT_LOCKED.value == "AccountLocked"
+        assert ViewState.INVALID_CREDENTIALS.value == "InvalidCredentials"
 
 
 @pytest.mark.unit
@@ -93,8 +97,7 @@ class TestViewStateEvaluation:
         )
         assert state == ViewState.STALE
 
-    def test_priority_3_stale_due_to_recent_failure_retaining_old_balance(self) -> None:
-        """Rule 3b: Valid balance exists, but latest sync attempt failed; keeps balance as Stale."""
+    def test_failed_status_without_error_code_returns_error(self) -> None:
         now = datetime.now(UTC)
         recent_update = now - timedelta(hours=2)
         state = evaluate_view_state(
@@ -105,7 +108,31 @@ class TestViewStateEvaluation:
             freshness_hours=24,
             current_time=now,
         )
-        assert state == ViewState.STALE
+        assert state == ViewState.ERROR
+
+    @pytest.mark.parametrize(
+        ("error_code", "expected"),
+        [
+            ("IP_RATE_LIMITED", ViewState.IP_RATE_LIMITED),
+            ("ACCOUNT_LOCKED", ViewState.ACCOUNT_LOCKED),
+            ("REQUIRES_2FA", ViewState.REQUIRES_2FA),
+            ("INVALID_CREDENTIALS", ViewState.INVALID_CREDENTIALS),
+            ("UNKNOWN", ViewState.ERROR),
+        ],
+    )
+    def test_failed_status_maps_persisted_error_code(
+        self, error_code: str, expected: ViewState
+    ) -> None:
+        assert (
+            evaluate_view_state(
+                SyncStatus.FAILED,
+                AuthState.AUTHENTICATED,
+                10.0,
+                datetime.now(UTC),
+                last_error_code=error_code,
+            )
+            == expected
+        )
 
     def test_priority_4_error(self) -> None:
         """Rule 4: No prior balance snapshot, and latest sync attempt failed."""

@@ -2,9 +2,18 @@
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 from xbox_manager.core.exceptions import ValidationError
+from xbox_manager.core.mail_validation import (
+    DEFAULT_IMAP_PORT,
+    normalize_domain,
+    normalize_host,
+    validate_domain,
+    validate_host,
+    validate_port,
+)
 from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
@@ -21,7 +30,7 @@ UNSET: Any = object()
 MICROSOFT_OTP_SENDER_DOMAIN = "accountprotection.microsoft.com"
 MICROSOFT_OTP_SENDER_ADDRESS = "accountprotection@accountprotection.microsoft.com"
 
-SUPPORTED_MAIL_PORT = 993
+SUPPORTED_MAIL_PORT = DEFAULT_IMAP_PORT
 
 
 @dataclass(slots=True, frozen=True)
@@ -50,6 +59,9 @@ class AccountListItemDTO:
     country: str | None = None
     initial_balance: float | None = None
     reconciliation_status: ReconciliationStatus = ReconciliationStatus.PENDING
+    last_error_code: str | None = None
+    last_error_message: str | None = None
+    mailbox_address: str | None = None
 
     @property
     def view_state(self) -> ViewState:
@@ -58,6 +70,7 @@ class AccountListItemDTO:
             self.auth_state,
             self.balance_amount,
             self.balance_updated_at,
+            last_error_code=self.last_error_code,
         )
 
 
@@ -71,6 +84,8 @@ class AccountBalanceUpdateDTO:
     last_sync_status: SyncStatus
     country: str | None = None
     display_name: str | None = None
+    last_error_code: str | None = None
+    last_error_message: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -78,6 +93,7 @@ class AccountCreateDTO:
     identifier: str
     password: str | None = None
     initial_balance: float | None = None
+    received_at: datetime | None = None
     display_name: str | None = None
     note: str | None = None
     tags: str | None = None
@@ -89,6 +105,7 @@ class AccountUpdateDTO:
     password: str | Any | None = UNSET
     note: str | Any | None = UNSET
     tags: str | Any | None = UNSET
+    received_at: datetime | Any | None = UNSET
 
 
 @dataclass(slots=True, frozen=True)
@@ -96,6 +113,7 @@ class AccountBatchItemDTO:
     identifier: str
     password: str | None = None
     initial_balance: float | None = None
+    received_at: datetime | None = None
     display_name: str | None = None
     note: str | None = None
     tags: str | None = None
@@ -163,20 +181,105 @@ class MailServerConfig:
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     def __post_init__(self) -> None:
-        domain = self.domain.strip().lower()
-        mail_host = self.mail_host.strip().lower()
-        if not domain or "@" in domain or "/" in domain or "://" in domain:
-            raise ValidationError("Mail server domain must be a bare domain name.")
-        if not mail_host or "/" in mail_host or "@" in mail_host or "://" in mail_host:
-            raise ValidationError("Mail host must be a bare hostname without a scheme or path.")
-        if self.port != SUPPORTED_MAIL_PORT:
-            raise ValidationError(f"Only IMAP SSL port {SUPPORTED_MAIL_PORT} is supported.")
+        domain = normalize_domain(self.domain)
+        mail_host = normalize_host(self.mail_host)
+        validate_domain(domain)
+        validate_host(mail_host)
+        validate_port(self.port)
         if not self.use_ssl:
-            raise ValidationError("Mail server connections must use implicit SSL.")
+            raise ValidationError("Phiên bản này chỉ hỗ trợ IMAP SSL (implicit TLS).")
+        if self.id is not None and self.id <= 0:
+            raise ValidationError("ID cấu hình máy chủ mail phải là số dương.")
         object.__setattr__(self, "domain", domain)
         object.__setattr__(self, "mail_host", mail_host)
         object.__setattr__(self, "created_at", _coerce_utc(self.created_at))
         object.__setattr__(self, "updated_at", _coerce_utc(self.updated_at))
+
+
+@dataclass(slots=True, frozen=True)
+class MailServerConfigInputDTO:
+    domain: str
+    mail_host: str
+    port: int = DEFAULT_IMAP_PORT
+    use_ssl: bool = True
+    enabled: bool = True
+
+
+@dataclass(slots=True, frozen=True)
+class MailServerConfigListItemDTO:
+    id: int
+    domain: str
+    mail_host: str
+    port: int
+    use_ssl: bool
+    enabled: bool
+    credential_count: int
+    updated_at: datetime
+
+
+class MailProbeStage(StrEnum):
+    DNS = "dns"
+    TCP = "tcp"
+    TLS = "tls"
+    GREETING = "greeting"
+    DONE = "done"
+
+
+class MailProbeErrorCode(StrEnum):
+    DNS_NOT_FOUND = "dns_not_found"
+    CONNECTION_REFUSED = "connection_refused"
+    TIMEOUT = "timeout"
+    TLS_HANDSHAKE_FAILED = "tls_handshake_failed"
+    TLS_CERTIFICATE_INVALID = "tls_certificate_invalid"
+    IMAP_GREETING_INVALID = "imap_greeting_invalid"
+    HOST_UNREACHABLE = "host_unreachable"
+    UNKNOWN = "unknown"
+
+
+@dataclass(slots=True, frozen=True)
+class MailConnectionTestResult:
+    ok: bool
+    stage: MailProbeStage
+    latency_ms: int | None
+    error_code: MailProbeErrorCode | None = None
+    error_message: str | None = None
+    tested_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+
+class DiscoveryConfidence(StrEnum):
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+@dataclass(slots=True, frozen=True)
+class UnconfiguredMailDomainDTO:
+    domain: str
+    credential_count: int
+    sample_mailbox: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class MailHostProposalDTO:
+    domain: str
+    mail_host: str
+    port: int = DEFAULT_IMAP_PORT
+    use_ssl: bool = True
+    confidence: DiscoveryConfidence = DiscoveryConfidence.MEDIUM
+    provider_name: str | None = None
+    credential_count: int = 0
+    auto_created: bool = False
+    requires_confirmation: bool = True
+    reason: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class MailDomainDiscoveryReport:
+    scanned_at: datetime
+    unconfigured_domains: list[UnconfiguredMailDomainDTO]
+    proposals: list[MailHostProposalDTO]
+    auto_created: list[MailServerConfig]
+    pending_confirmation: list[MailHostProposalDTO]
 
 
 @dataclass(slots=True, frozen=True)

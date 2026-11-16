@@ -1,12 +1,19 @@
 """Integration tests for SQLite mail configuration and encrypted credential storage."""
 
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
 from xbox_manager.core.dto import MailAccountCredential, MailServerConfig
 from xbox_manager.core.entities import Account
-from xbox_manager.core.exceptions import DecryptionError, PersistenceError, ValidationError
+from xbox_manager.core.exceptions import (
+    DecryptionError,
+    MailConfigConflictError,
+    MailConfigNotFoundError,
+    PersistenceError,
+    ValidationError,
+)
 from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
 from xbox_manager.infrastructure.db.sqlite_mail_repo import (
     SqliteMailRepository,
@@ -113,6 +120,192 @@ class TestMailServerConfigPersistence:
 
 
 @pytest.mark.integration
+class TestMailServerConfigCrud:
+    def test_create_and_get_by_id(self, mail_repo: SqliteMailRepository) -> None:
+        created = mail_repo.create_server_config(
+            MailServerConfig(
+                domain="example.test",
+                mail_host="imap.example.test",
+                port=1993,
+            )
+        )
+
+        assert created.id is not None
+        fetched = mail_repo.get_server_config(created.id)
+        assert fetched == created
+        assert fetched is not None
+        assert fetched.port == 1993
+
+    def test_create_duplicate_domain_raises_conflict(self, mail_repo: SqliteMailRepository) -> None:
+        mail_repo.create_server_config(
+            MailServerConfig(domain="example.test", mail_host="mail.example.test")
+        )
+
+        with pytest.raises(MailConfigConflictError):
+            mail_repo.create_server_config(
+                MailServerConfig(domain="EXAMPLE.TEST", mail_host="mail.example.test")
+            )
+
+    def test_update_changes_fields(self, mail_repo: SqliteMailRepository) -> None:
+        created = mail_repo.create_server_config(
+            MailServerConfig(domain="example.test", mail_host="mail.example.test")
+        )
+
+        updated = mail_repo.update_server_config(
+            replace(
+                created,
+                mail_host="imap.example.test",
+                port=1993,
+                enabled=False,
+            )
+        )
+
+        assert updated.id == created.id
+        assert updated.mail_host == "imap.example.test"
+        assert updated.port == 1993
+        assert not updated.enabled
+        fetched = mail_repo.get_server_config(created.id or 0)
+        assert fetched == updated
+
+    def test_update_missing_config_raises_not_found(self, mail_repo: SqliteMailRepository) -> None:
+        missing = MailServerConfig(
+            id=9_999,
+            domain="example.test",
+            mail_host="mail.example.test",
+        )
+
+        with pytest.raises(MailConfigNotFoundError):
+            mail_repo.update_server_config(missing)
+
+    def test_update_to_existing_domain_raises_conflict(
+        self, mail_repo: SqliteMailRepository
+    ) -> None:
+        first = mail_repo.create_server_config(
+            MailServerConfig(domain="first.test", mail_host="mail.first.test")
+        )
+        mail_repo.create_server_config(
+            MailServerConfig(domain="second.test", mail_host="mail.second.test")
+        )
+
+        with pytest.raises(MailConfigConflictError):
+            mail_repo.update_server_config(replace(first, domain="second.test"))
+
+    def test_set_enabled_round_trip_and_missing(self, mail_repo: SqliteMailRepository) -> None:
+        created = mail_repo.create_server_config(
+            MailServerConfig(domain="example.test", mail_host="mail.example.test")
+        )
+
+        disabled = mail_repo.set_server_config_enabled(created.id or 0, False)
+
+        assert disabled is not None
+        assert not disabled.enabled
+        assert mail_repo.set_server_config_enabled(9_999, False) is None
+
+
+@pytest.mark.integration
+class TestMailServerConfigQueries:
+    def test_list_items_counts_credentials_and_filters(
+        self,
+        in_memory_db: sqlite3.Connection,
+        mail_repo: SqliteMailRepository,
+    ) -> None:
+        mail_repo.create_server_config(
+            MailServerConfig(domain="example.test", mail_host="mail.example.test")
+        )
+        mail_repo.create_server_config(
+            MailServerConfig(domain="other.test", mail_host="imap.other.test")
+        )
+        account_repo = SqliteAccountRepository(in_memory_db)
+        for identifier in ("one@example.test", "two@example.test", "three@other.test"):
+            account = account_repo.create(Account(identifier=identifier))
+            assert account.id is not None
+            mail_repo.save_credential(
+                MailAccountCredential(
+                    account_id=account.id,
+                    mailbox_address=identifier,
+                    password="MailboxPass123",
+                )
+            )
+
+        items = mail_repo.list_server_config_items()
+        counts = {item.domain: item.credential_count for item in items}
+        assert counts == {"example.test": 2, "other.test": 1}
+
+        filtered = mail_repo.list_server_config_items("imap.other")
+        assert [item.domain for item in filtered] == ["other.test"]
+
+    def test_list_unconfigured_domains_excludes_configured(
+        self,
+        in_memory_db: sqlite3.Connection,
+        mail_repo: SqliteMailRepository,
+    ) -> None:
+        mail_repo.create_server_config(
+            MailServerConfig(domain="example.test", mail_host="mail.example.test")
+        )
+        account_repo = SqliteAccountRepository(in_memory_db)
+        for identifier in ("one@example.test", "two@unknown.test", "three@unknown.test"):
+            account = account_repo.create(Account(identifier=identifier))
+            assert account.id is not None
+            mail_repo.save_credential(
+                MailAccountCredential(
+                    account_id=account.id,
+                    mailbox_address=identifier,
+                    password="MailboxPass123",
+                )
+            )
+
+        unconfigured = mail_repo.list_unconfigured_domains()
+
+        assert len(unconfigured) == 1
+        assert unconfigured[0].domain == "unknown.test"
+        assert unconfigured[0].credential_count == 2
+        assert unconfigured[0].sample_mailbox is not None
+        assert mail_repo.count_credentials_by_domain("UNKNOWN.TEST") == 2
+        assert mail_repo.count_credentials_by_domain("missing.test") == 0
+
+    def test_insert_ignore_existing_returns_only_new(self, mail_repo: SqliteMailRepository) -> None:
+        mail_repo.create_server_config(
+            MailServerConfig(domain="example.test", mail_host="mail.example.test")
+        )
+
+        created = mail_repo.insert_server_configs_ignore_existing(
+            [
+                MailServerConfig(domain="example.test", mail_host="changed.example.test"),
+                MailServerConfig(domain="new.test", mail_host="mail.new.test"),
+            ]
+        )
+
+        assert [config.domain for config in created] == ["new.test"]
+        existing = mail_repo.get_server_config_by_domain("example.test")
+        assert existing is not None
+        assert existing.mail_host == "mail.example.test"
+
+    def test_batch_upsert_updates_existing_and_inserts_new(
+        self, mail_repo: SqliteMailRepository
+    ) -> None:
+        mail_repo.create_server_config(
+            MailServerConfig(domain="example.test", mail_host="mail.example.test")
+        )
+
+        stored = mail_repo.upsert_server_configs(
+            [
+                MailServerConfig(
+                    domain="example.test",
+                    mail_host="imap.example.test",
+                    enabled=False,
+                ),
+                MailServerConfig(domain="new.test", mail_host="mail.new.test"),
+            ]
+        )
+
+        assert [config.domain for config in stored] == ["example.test", "new.test"]
+        updated = mail_repo.get_server_config_by_domain("example.test")
+        assert updated is not None
+        assert updated.mail_host == "imap.example.test"
+        assert not updated.enabled
+
+
+@pytest.mark.integration
 class TestMailCredentialPersistence:
     def test_password_is_encrypted_at_rest_and_decrypts(
         self,
@@ -157,6 +350,32 @@ class TestMailCredentialPersistence:
 
         assert credential is not None
         assert credential.account_id == account_id
+
+    def test_lookup_by_mailbox_returns_the_most_recently_updated_credential(
+        self,
+        in_memory_db: sqlite3.Connection,
+        mail_repo: SqliteMailRepository,
+        account_id: int,
+    ) -> None:
+        other = SqliteAccountRepository(in_memory_db).create(
+            Account(identifier="second.owner@outlook.com")
+        )
+        assert other.id is not None
+        mail_repo.save_credential(_credential(account_id, "older-password"))
+        mail_repo.save_credential(_credential(other.id, "newer-password"))
+        in_memory_db.execute(
+            "UPDATE account_mail_credentials SET updated_at = ? WHERE account_id = ?;",
+            ("2026-01-01T00:00:00Z", account_id),
+        )
+        in_memory_db.execute(
+            "UPDATE account_mail_credentials SET updated_at = ? WHERE account_id = ?;",
+            ("2026-02-01T00:00:00Z", other.id),
+        )
+
+        credential = mail_repo.get_credential_by_mailbox("mailbox@example.test")
+
+        assert credential is not None
+        assert credential.account_id == other.id
 
     def test_upsert_updates_password(
         self, mail_repo: SqliteMailRepository, account_id: int

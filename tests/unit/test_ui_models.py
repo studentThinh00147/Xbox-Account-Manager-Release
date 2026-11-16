@@ -32,19 +32,20 @@ def make_item(
     )
 
 
-def test_account_table_projects_seven_distinct_columns(qtbot: QtBot) -> None:
+def test_account_table_projects_eight_distinct_columns(qtbot: QtBot) -> None:
     qtbot.wait(0)
     model = AccountTableModel()
     model.set_items([make_item(balance_amount=125.5)])
 
-    assert model.columnCount() == 7
+    assert model.columnCount() == 8
     assert model.data(model.index(0, 1)) == "account1@outlook.com"
-    assert model.data(model.index(0, 2)) == "Player"
-    assert model.data(model.index(0, 3)) == "US"
-    assert model.data(model.index(0, 4)) == "125.50 USD"
-    assert model.data(model.index(0, 5)) == "Mới"
-    assert model.data(model.index(0, 5), Qt.ItemDataRole.ForegroundRole) is not None
-    assert model.data(model.index(0, 6)) == ""
+    assert model.data(model.index(0, 2)) == "—"
+    assert model.data(model.index(0, 3)) == "Player"
+    assert model.data(model.index(0, 4)) == "US"
+    assert model.data(model.index(0, 5)) == "125.50 USD"
+    assert model.data(model.index(0, 6)) == "TỐT"
+    assert model.data(model.index(0, 6), Qt.ItemDataRole.ForegroundRole) is not None
+    assert model.data(model.index(0, 7)) == ""
 
 
 def test_account_table_preserves_missing_balance_and_checkbox_selection(qtbot: QtBot) -> None:
@@ -53,7 +54,7 @@ def test_account_table_preserves_missing_balance_and_checkbox_selection(qtbot: Q
     model.set_items([make_item()])
     checkbox = model.index(0, 0)
 
-    assert model.data(model.index(0, 4)) == "—"
+    assert model.data(model.index(0, 5)) == "—"
     assert model.data(checkbox, Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Unchecked
     assert model.setData(checkbox, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole)
     assert model.data(checkbox, Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked
@@ -84,8 +85,8 @@ def test_account_table_projects_error_state(qtbot: QtBot) -> None:
     model = AccountTableModel()
     model.set_items([make_item(last_sync_status=SyncStatus.FAILED)])
 
-    assert model.data(model.index(0, 5)) == "Lỗi"
-    assert model.data(model.index(0, 5), Qt.ItemDataRole.ToolTipRole)
+    assert model.data(model.index(0, 6)) == "LỖI"
+    assert model.data(model.index(0, 6), Qt.ItemDataRole.ToolTipRole)
     assert model.item_at(0).view_state == ViewState.ERROR
 
 
@@ -97,7 +98,7 @@ def test_account_table_update_item_and_batch(qtbot: QtBot) -> None:
 
     updated_item = make_item(account_id=10, balance_amount=50.0)
     model.update_item(updated_item)
-    assert model.data(model.index(0, 4)) == "50.00 USD"
+    assert model.data(model.index(0, 5)) == "50.00 USD"
 
     from xbox_manager.core.entities import Account
 
@@ -109,7 +110,7 @@ def test_account_table_update_item_and_batch(qtbot: QtBot) -> None:
     )
     account_entity.id = 10
     model.update_items_batch([account_entity])
-    assert model.data(model.index(0, 4)) == "99.00 USD"
+    assert model.data(model.index(0, 5)) == "99.00 USD"
 
 
 def test_account_table_mark_syncing_switches_view_state_and_emits_data_changed(
@@ -131,13 +132,13 @@ def test_account_table_mark_syncing_switches_view_state_and_emits_data_changed(
     assert model.item_at(2).view_state == ViewState.SYNCING
     assert model.item_at(0).last_sync_status == SyncStatus.SYNCING
     assert model.item_at(1).view_state != ViewState.SYNCING
-    assert model.data(model.index(0, 5)) == "Đang đồng bộ"
+    assert model.data(model.index(0, 6)) == "ĐANG CHECK"
     assert emitted == [
         (
             0,
-            4,
+            5,
             2,
-            6,
+            7,
             [
                 int(Qt.ItemDataRole.DisplayRole),
                 int(Qt.ItemDataRole.DecorationRole),

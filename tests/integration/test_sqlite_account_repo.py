@@ -91,11 +91,20 @@ class TestSqliteAccountRepository:
         saved.note = "New Note"
         saved.display_name = "NewDisplayName"
         saved.auth_state = AuthState.NEEDS_REAUTH
+        saved.last_error_code = "IP_RATE_LIMITED"
+        saved.last_error_message = "Smart Lockout"
         updated = repo.update(saved)
 
         assert updated.note == "New Note"
         assert updated.display_name == "NewDisplayName"
         assert updated.auth_state == AuthState.NEEDS_REAUTH
+        loaded = repo.get_by_id(saved.id)
+        assert loaded is not None
+        assert loaded.last_error_code == "IP_RATE_LIMITED"
+        assert loaded.last_error_message == "Smart Lockout"
+        row = repo.search_and_filter_rows(AccountFilterDTO())[0]
+        assert row.last_error_code == "IP_RATE_LIMITED"
+        assert row.last_error_message == "Smart Lockout"
 
     def test_delete_cascades_sync_errors(
         self, in_memory_db: sqlite3.Connection, sample_account_factory: Callable[..., Account]

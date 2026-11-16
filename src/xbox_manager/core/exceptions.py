@@ -145,6 +145,26 @@ class UnsupportedProofTypeError(AppError):
     """Account requires a 2FA proof type that this application does not support."""
 
 
+class MailConfigError(AppError):
+    """Base class for mail server configuration errors."""
+
+
+class MailConfigNotFoundError(MailConfigError):
+    """Mail server configuration could not be found."""
+
+
+class MailConfigConflictError(MailConfigError):
+    """A mail server configuration already exists for the domain."""
+
+
+class MailServerConfigMissingError(MailConfigError):
+    """No mail server configuration exists for a required domain."""
+
+
+class MailServerConfigDisabledError(MailConfigError):
+    """Mail server configuration exists but is disabled."""
+
+
 class MailAuthError(AppError):
     """Mailbox authentication was rejected by the mail server."""
 
