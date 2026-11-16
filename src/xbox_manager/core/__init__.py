@@ -28,6 +28,7 @@ from xbox_manager.core.exceptions import (
     InvalidIdentifierError,
     InvalidOtpError,
     InvalidPasswordError,
+    InvalidReconciliationTransitionError,
     MailAuthError,
     MailServerError,
     OperationCancelledError,
@@ -53,10 +54,12 @@ from xbox_manager.core.protocols import (
     SecretStoreProtocol,
     SyncBatchRepositoryProtocol,
 )
+from xbox_manager.core.reconciliation import ReconciliationStateMachine
 from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     BatchStatus,
+    ReconciliationStatus,
     SyncStatus,
     TriggerType,
     ViewState,
@@ -95,6 +98,7 @@ __all__ = [
     "InvalidIdentifierError",
     "InvalidOtpError",
     "InvalidPasswordError",
+    "InvalidReconciliationTransitionError",
     "MailAccountCredential",
     "MailAuthError",
     "MailOtpProviderProtocol",
@@ -105,6 +109,8 @@ __all__ = [
     "OtpTimeoutError",
     "PersistenceError",
     "RateLimitedError",
+    "ReconciliationStateMachine",
+    "ReconciliationStatus",
     "RecordNotFoundError",
     "SecretStoreProtocol",
     "SecurityError",

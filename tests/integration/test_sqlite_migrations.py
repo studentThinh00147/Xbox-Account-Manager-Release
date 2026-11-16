@@ -79,8 +79,38 @@ class TestSqliteMigrations:
         cursor.close()
         conn.close()
 
-    def test_target_schema_version_is_six(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 6
+    def test_target_schema_version_is_seven(self) -> None:
+        assert TARGET_SCHEMA_VERSION == 7
+
+    def test_fresh_schema_contains_reconciliation_columns(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        configure_connection(conn)
+        initialize_database(conn)
+
+        columns = {
+            row[1]: row
+            for row in conn.execute("PRAGMA table_info(accounts);").fetchall()
+        }
+        assert columns["initial_balance"][2].upper() == "REAL"
+        assert columns["initial_balance"][3] == 0
+        assert columns["initial_balance"][4] is None
+        assert columns["reconciliation_status"][2].upper() == "TEXT"
+        assert columns["reconciliation_status"][3] == 1
+        assert columns["reconciliation_status"][4] == "'PENDING'"
+
+        conn.execute(
+            "INSERT INTO accounts (identifier) VALUES (?);",
+            ("reconciliation-default@example.com",),
+        )
+        row = conn.execute(
+            "SELECT initial_balance, reconciliation_status FROM accounts "
+            "WHERE identifier = ?;",
+            ("reconciliation-default@example.com",),
+        ).fetchone()
+        assert row is not None
+        assert row["initial_balance"] is None
+        assert row["reconciliation_status"] == "PENDING"
+        conn.close()
 
     def test_fresh_schema_contains_nullable_password_column(self) -> None:
         conn = sqlite3.connect(":memory:")
@@ -316,7 +346,7 @@ class TestVersionFiveToVersionSixMigration:
 
         initialize_database(connection)
 
-        assert get_schema_version(connection) == 6
+        assert get_schema_version(connection) == TARGET_SCHEMA_VERSION
         assert {"mail_server_configs", "account_mail_credentials"} <= _table_names(connection)
         preserved = repository.get_by_id(account.id)
         assert preserved is not None
@@ -366,6 +396,6 @@ class TestVersionFiveToVersionSixMigration:
         initialize_database(connection)
         initialize_database(connection)
 
-        assert get_schema_version(connection) == 6
+        assert get_schema_version(connection) == TARGET_SCHEMA_VERSION
         assert "mail_server_configs" in _table_names(connection)
         connection.close()

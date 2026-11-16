@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     encrypted_secret_blob   BLOB NULL,
     encrypted_password_blob BLOB NULL,
     balance_amount          REAL NULL,
+    initial_balance         REAL NULL,
+    reconciliation_status   TEXT NOT NULL DEFAULT 'PENDING',
     balance_currency        TEXT NULL,
     balance_updated_at      TEXT NULL,
     balance_source          TEXT NULL,
@@ -36,6 +38,11 @@ CREATE TABLE IF NOT EXISTS accounts (
     ),
     CONSTRAINT chk_accounts_balance_source CHECK (
         balance_source IS NULL OR balance_source IN ('REVERSE_MS_LOGIN_INTERNAL_API')
+    ),
+    CONSTRAINT chk_accounts_reconciliation_status CHECK (
+        reconciliation_status IN (
+            'PENDING', 'VERIFIED_MATCH', 'DISPUTED_DIFF', 'INTERNAL_LEAK', 'RESOLVED'
+        )
     ),
     CONSTRAINT chk_accounts_sync_status CHECK (
         last_sync_status IN ('IDLE', 'SYNCING', 'SUCCESS', 'FAILED', 'CANCELLED')
@@ -138,6 +145,9 @@ ON accounts(country) WHERE country IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_accounts_balance_amount
 ON accounts(balance_amount);
+
+CREATE INDEX IF NOT EXISTS idx_accounts_reconciliation_status
+ON accounts(reconciliation_status);
 
 CREATE INDEX IF NOT EXISTS idx_accounts_tags
 ON accounts(tags) WHERE tags IS NOT NULL;

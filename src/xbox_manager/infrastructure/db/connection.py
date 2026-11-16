@@ -33,7 +33,7 @@ def get_default_database_dir() -> Path:
     xdg_data = os.environ.get("XDG_DATA_HOME")
     base_dir = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
     return base_dir / "XboxAccountManager" / "data"
-
+lll
 
 def get_default_database_path() -> Path:
     """Determine full file path for default database."""

@@ -23,6 +23,10 @@ class ValidationError(AppError):
     """Input validation or business constraint violation."""
 
 
+class InvalidReconciliationTransitionError(ValidationError):
+    """A reconciliation status transition violates the lifecycle rules."""
+
+
 class AccountDuplicateError(ValidationError):
     """Attempted to create an account with an existing identifier (FR-01)."""
 

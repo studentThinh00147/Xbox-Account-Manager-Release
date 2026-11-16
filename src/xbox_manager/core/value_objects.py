@@ -63,6 +63,16 @@ class BalanceSource(StrEnum):
     REVERSE_MS_LOGIN_INTERNAL_API = "REVERSE_MS_LOGIN_INTERNAL_API"
 
 
+class ReconciliationStatus(StrEnum):
+    """Reconciliation status between the initial and retrieved balances."""
+
+    PENDING = "PENDING"
+    VERIFIED_MATCH = "VERIFIED_MATCH"
+    DISPUTED_DIFF = "DISPUTED_DIFF"
+    INTERNAL_LEAK = "INTERNAL_LEAK"
+    RESOLVED = "RESOLVED"
+
+
 class OrderState(StrEnum):
     """Order lifecycle state from Microsoft transactions."""
 

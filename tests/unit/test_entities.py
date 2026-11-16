@@ -21,6 +21,7 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     BatchStatus,
+    ReconciliationStatus,
     SyncStatus,
     TriggerType,
     ViewState,
@@ -43,6 +44,8 @@ class TestAccountEntity:
         """Verify balance_amount is None and NEVER auto-converted to 0.00."""
         account = Account(identifier="user@example.com")
         assert account.balance_amount is None
+        assert account.initial_balance is None
+        assert account.reconciliation_status == ReconciliationStatus.PENDING
         assert account.auth_state == AuthState.NOT_AUTHENTICATED
         assert account.last_sync_status == SyncStatus.IDLE
 
@@ -126,6 +129,11 @@ class TestAccountPasswordDTOs:
     def test_create_dto_password_defaults_to_none(self) -> None:
         assert AccountCreateDTO(identifier="user@example.com").password is None
 
+    def test_create_dto_accepts_initial_balance(self) -> None:
+        dto = AccountCreateDTO(identifier="user@example.com", initial_balance=25.5)
+
+        assert dto.initial_balance == 25.5
+
     def test_update_dto_accepts_password(self) -> None:
         dto = AccountUpdateDTO(password="Rotated!Pass", display_name="Player")
 
@@ -139,6 +147,7 @@ class TestAccountPasswordDTOs:
         dto = AccountBatchItemDTO(
             identifier="bulk@example.com",
             password="Bulk!Pass",
+            initial_balance=15.25,
             display_name="Bulk Player",
             note="Imported",
             tags="BULK",
@@ -146,6 +155,7 @@ class TestAccountPasswordDTOs:
 
         assert dto.identifier == "bulk@example.com"
         assert dto.password == "Bulk!Pass"
+        assert dto.initial_balance == 15.25
         assert dto.display_name == "Bulk Player"
         assert dto.note == "Imported"
         assert dto.tags == "BULK"
@@ -154,6 +164,7 @@ class TestAccountPasswordDTOs:
         dto = AccountBatchItemDTO(identifier="bulk@example.com")
 
         assert dto.password is None
+        assert dto.initial_balance is None
         assert dto.display_name is None
         assert dto.note is None
         assert dto.tags is None
@@ -168,6 +179,7 @@ class TestAccountPasswordDTOs:
         assert AccountBatchItemDTO.__slots__ == (
             "identifier",
             "password",
+            "initial_balance",
             "display_name",
             "note",
             "tags",

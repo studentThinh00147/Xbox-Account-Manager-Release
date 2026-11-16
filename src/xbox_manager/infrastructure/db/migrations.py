@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 6
+TARGET_SCHEMA_VERSION = 7
 
 MAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -292,6 +292,37 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to upgrade database schema from version 5 to version 6",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 6:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            columns = get_account_columns(conn)
+            if "initial_balance" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN initial_balance REAL NULL;")
+            if "reconciliation_status" not in columns:
+                cursor.execute(
+                    "ALTER TABLE accounts ADD COLUMN reconciliation_status "
+                    "TEXT NOT NULL DEFAULT 'PENDING' "
+                    "CHECK (reconciliation_status IN ("
+                    "'PENDING', 'VERIFIED_MATCH', 'DISPUTED_DIFF', 'INTERNAL_LEAK', 'RESOLVED'"
+                    "));"
+                )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_accounts_reconciliation_status "
+                "ON accounts(reconciliation_status);"
+            )
+            cursor.execute("PRAGMA user_version = 7;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 6 to version 7",
                 safe_details=str(exc),
             ) from exc
         finally:

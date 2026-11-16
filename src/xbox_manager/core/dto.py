@@ -9,6 +9,7 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     OrderState,
+    ReconciliationStatus,
     SyncStatus,
     TransactionProductType,
     ViewState,
@@ -47,6 +48,8 @@ class AccountListItemDTO:
     has_password: bool
     has_token: bool
     country: str | None = None
+    initial_balance: float | None = None
+    reconciliation_status: ReconciliationStatus = ReconciliationStatus.PENDING
 
     @property
     def view_state(self) -> ViewState:
@@ -74,6 +77,7 @@ class AccountBalanceUpdateDTO:
 class AccountCreateDTO:
     identifier: str
     password: str | None = None
+    initial_balance: float | None = None
     display_name: str | None = None
     note: str | None = None
     tags: str | None = None
@@ -91,6 +95,7 @@ class AccountUpdateDTO:
 class AccountBatchItemDTO:
     identifier: str
     password: str | None = None
+    initial_balance: float | None = None
     display_name: str | None = None
     note: str | None = None
     tags: str | None = None

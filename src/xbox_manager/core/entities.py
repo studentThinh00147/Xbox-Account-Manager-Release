@@ -11,6 +11,7 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     BatchStatus,
+    ReconciliationStatus,
     SyncStatus,
     TriggerType,
 )
@@ -36,6 +37,8 @@ class Account:
     encrypted_secret_blob: bytes | None = None
     encrypted_password_blob: bytes | None = None
     balance_amount: float | None = None
+    initial_balance: float | None = None
+    reconciliation_status: ReconciliationStatus = ReconciliationStatus.PENDING
     balance_currency: str | None = None
     balance_updated_at: datetime | None = None
     balance_source: BalanceSource | None = None
