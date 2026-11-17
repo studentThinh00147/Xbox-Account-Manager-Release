@@ -50,6 +50,30 @@ class TestSqliteAccountRepository:
         assert by_ident is not None
         assert by_ident.id == saved.id
 
+    def test_search_and_filter_rows_preserves_received_at(
+        self, in_memory_db: sqlite3.Connection, sample_account_factory: Callable[..., Account]
+    ) -> None:
+        repo = SqliteAccountRepository(in_memory_db)
+        received_at = datetime(2025, 12, 14, 10, 15, tzinfo=UTC)
+        account = Account(
+            identifier="received@outlook.com",
+            display_name="Receiver",
+            auth_state=AuthState.AUTHENTICATED,
+            encrypted_secret_blob=b"token",
+            encrypted_password_blob=b"pw",
+            balance_amount=10.0,
+            balance_currency="USD",
+            balance_updated_at=received_at,
+            last_sync_status=SyncStatus.SUCCESS,
+            received_at=received_at,
+        )
+
+        saved = repo.create(account)
+        assert saved.id is not None
+
+        rows = repo.search_and_filter_rows(AccountFilterDTO())
+        assert any(row.id == saved.id and row.received_at == received_at for row in rows)
+
     def test_account_duplicate_raises_error(
         self, in_memory_db: sqlite3.Connection, sample_account_factory: Callable[..., Account]
     ) -> None:

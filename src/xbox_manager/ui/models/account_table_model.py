@@ -9,7 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QIcon, QPen, QPixmap
 
 from xbox_manager.core.dto import AccountListItemDTO
 from xbox_manager.core.entities import Account
-from xbox_manager.core.value_objects import SyncStatus, ViewState
+from xbox_manager.core.value_objects import ReconciliationStatus, SyncStatus, ViewState
 
 
 class _LazyIconDict(dict[ViewState, QIcon]):
@@ -43,8 +43,10 @@ class AccountTableModel(QAbstractTableModel):
         "Mail Khôi phục / 2FA",
         "Tên hiển thị",
         "Quốc gia",
-        "Số dư",
+        "Số dư thực tế",
+        "Số dư nhập",
         "Trạng thái",
+        "Đối soát",
         "Thao tác",
     )
     STATE_LABELS: ClassVar[dict[ViewState, str]] = {
@@ -83,6 +85,26 @@ class AccountTableModel(QAbstractTableModel):
         state: QPen(color) for state, color in STATE_QCOLORS.items()
     }
     STATE_ICONS: ClassVar[dict[ViewState, QIcon]] = _LazyIconDict(STATE_QCOLORS)
+    RECONCILIATION_LABELS: ClassVar[dict[ReconciliationStatus, str]] = {
+        ReconciliationStatus.PENDING: "CHỜ ĐỐI SOÁT",
+        ReconciliationStatus.VERIFIED_MATCH: "KHỚP",
+        ReconciliationStatus.DISPUTED_DIFF: "CHÊNH LỆCH",
+        ReconciliationStatus.INTERNAL_LEAK: "RÒ RỈ NỘI BỘ",
+        ReconciliationStatus.RESOLVED: "ĐÃ GIẢI QUYẾT",
+    }
+    RECONCILIATION_COLORS: ClassVar[dict[ReconciliationStatus, str]] = {
+        ReconciliationStatus.PENDING: "#667085",
+        ReconciliationStatus.VERIFIED_MATCH: "#18794e",
+        ReconciliationStatus.DISPUTED_DIFF: "#f79009",
+        ReconciliationStatus.INTERNAL_LEAK: "#d92d20",
+        ReconciliationStatus.RESOLVED: "#175cd3",
+    }
+    RECONCILIATION_QCOLORS: ClassVar[dict[ReconciliationStatus, QColor]] = {
+        status: QColor(hex_code) for status, hex_code in RECONCILIATION_COLORS.items()
+    }
+    RECONCILIATION_BRUSHES: ClassVar[dict[ReconciliationStatus, QBrush]] = {
+        status: QBrush(color) for status, color in RECONCILIATION_QCOLORS.items()
+    }
 
     def __init__(self) -> None:
         super().__init__()
@@ -156,16 +178,26 @@ class AccountTableModel(QAbstractTableModel):
             )
         if role == Qt.ItemDataRole.DisplayRole:
             return self._display_value(item, column)
-        if column == 6 and role == Qt.ItemDataRole.ForegroundRole:
+        if role == Qt.ItemDataRole.BackgroundRole and column != 0:
+            if item.reconciliation_status in {
+                ReconciliationStatus.DISPUTED_DIFF,
+                ReconciliationStatus.INTERNAL_LEAK,
+            }:
+                return self.RECONCILIATION_BRUSHES[item.reconciliation_status]
+        if column == 7 and role == Qt.ItemDataRole.ForegroundRole:
             return self.STATE_QCOLORS[item.view_state]
-        if column == 6 and role == Qt.ItemDataRole.DecorationRole:
+        if column == 7 and role == Qt.ItemDataRole.DecorationRole:
             return self.STATE_ICONS[item.view_state]
-        if column == 6 and role == Qt.ItemDataRole.ToolTipRole:
+        if column == 7 and role == Qt.ItemDataRole.ToolTipRole:
             return self._tooltip_value(item)
+        if column == 8 and role == Qt.ItemDataRole.ForegroundRole:
+            return self.RECONCILIATION_QCOLORS[item.reconciliation_status]
+        if column == 8 and role == Qt.ItemDataRole.ToolTipRole:
+            return self._reconciliation_tooltip(item)
         if role == Qt.ItemDataRole.TextAlignmentRole:
             if column == 0 or column == 4:
                 return Qt.AlignmentFlag.AlignCenter
-            if column == 5:
+            if column in (5, 6, 7, 8):
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         return None
 
@@ -263,7 +295,7 @@ class AccountTableModel(QAbstractTableModel):
         if not affected_rows:
             return
         left = self.index(min(affected_rows), 5)
-        right = self.index(max(affected_rows), 7)
+        right = self.index(max(affected_rows), len(self.HEADERS) - 1)
         self.dataChanged.emit(
             left,
             right,
@@ -273,6 +305,7 @@ class AccountTableModel(QAbstractTableModel):
                 Qt.ItemDataRole.ForegroundRole,
                 Qt.ItemDataRole.ToolTipRole,
                 Qt.ItemDataRole.UserRole,
+                Qt.ItemDataRole.BackgroundRole,
             ],
         )
 
@@ -288,6 +321,17 @@ class AccountTableModel(QAbstractTableModel):
                     self._items[row] = item
                 else:
                     existing = self._items[row]
+                    initial_balance = (
+                        item.initial_balance
+                        if item.initial_balance is not None
+                        else existing.initial_balance
+                    )
+                    reconciliation_status = (
+                        item.reconciliation_status
+                        if item.reconciliation_status != ReconciliationStatus.PENDING
+                        or existing.reconciliation_status == ReconciliationStatus.PENDING
+                        else existing.reconciliation_status
+                    )
                     self._items[row] = AccountListItemDTO(
                         id=existing.id,
                         identifier=item.identifier or existing.identifier,
@@ -305,9 +349,14 @@ class AccountTableModel(QAbstractTableModel):
                         has_password=existing.has_password,
                         has_token=existing.has_token,
                         country=item.country if item.country is not None else existing.country,
+                        initial_balance=initial_balance,
+                        reconciliation_status=reconciliation_status,
                         last_error_code=item.last_error_code,
                         last_error_message=item.last_error_message,
                         mailbox_address=existing.mailbox_address,
+                        received_at=item.received_at
+                        if item.received_at is not None
+                        else existing.received_at,
                     )
                 affected_rows.append(row)
         if not affected_rows:
@@ -315,7 +364,7 @@ class AccountTableModel(QAbstractTableModel):
         min_row = min(affected_rows)
         max_row = max(affected_rows)
         left = self.index(min_row, 1)
-        right = self.index(max_row, 6)
+        right = self.index(max_row, len(self.HEADERS) - 1)
         self.dataChanged.emit(
             left,
             right,
@@ -325,6 +374,7 @@ class AccountTableModel(QAbstractTableModel):
                 Qt.ItemDataRole.ForegroundRole,
                 Qt.ItemDataRole.ToolTipRole,
                 Qt.ItemDataRole.UserRole,
+                Qt.ItemDataRole.BackgroundRole,
             ],
         )
 
@@ -332,36 +382,45 @@ class AccountTableModel(QAbstractTableModel):
     def _tooltip_value(item: AccountListItemDTO) -> str:
         updated = item.balance_updated_at or item.updated_at
         state = item.view_state
-        updated_text = updated.astimezone().strftime("%Y-%m-%d %H:%M")
+        updated_text = updated.astimezone().strftime("%d/%m/%Y %H:%M")
         lines = [
             f"Trạng thái: {AccountTableModel.STATE_LABELS[state]}",
-            f"Lần cập nhật: {updated_text}",
+            f"Cập nhật: {updated_text}",
         ]
         if item.balance_amount is not None:
-            lines.append(
-                f"Số dư gần nhất: {item.balance_amount:,.2f} {item.balance_currency or ''}".rstrip()
-            )
+            lines.append(f"Số dư: {item.balance_amount:,.2f} {item.balance_currency or ''}".rstrip())
         guidance = {
-            ViewState.FRESH: "Số dư đã được cập nhật gần đây.",
-            ViewState.STALE: "Số dư đã cũ hoặc lần kiểm tra gần nhất thất bại. Hãy kiểm tra lại.",
-            ViewState.NEEDS_REAUTH: "Phiên đăng nhập hết hạn. Hãy đăng nhập lại tài khoản.",
-            ViewState.ERROR: "Không thể kiểm tra tài khoản. Hãy thử lại sau.",
-            ViewState.NO_DATA: "Chưa có dữ liệu số dư. Hãy chạy kiểm tra tài khoản.",
-            ViewState.SYNCING: "Đang kiểm tra số dư, vui lòng chờ.",
-            ViewState.REQUIRES_2FA: "Cần xác thực 2 lớp. Cấu hình email nhận mã OTP rồi thử lại.",
-            ViewState.OTP_TIMEOUT: (
-                "Không nhận được mã OTP từ hòm thư phụ hoặc mail phụ bị lệch/sai mật khẩu."
-            ),
-            ViewState.IP_RATE_LIMITED: "IP bị giới hạn đăng nhập. Hãy chờ rồi thử lại sau.",
-            ViewState.ACCOUNT_LOCKED: "Microsoft đã khóa hoặc yêu cầu khôi phục tài khoản.",
-            ViewState.INVALID_CREDENTIALS: (
-                "Mật khẩu không chính xác. Hãy cập nhật mật khẩu đã lưu."
-            ),
+            ViewState.FRESH: "Hoạt động bình thường.",
+            ViewState.STALE: "Cần kiểm tra lại số dư.",
+            ViewState.NEEDS_REAUTH: "Cần xác thực lại tài khoản.",
+            ViewState.ERROR: "Kiểm tra thất bại.",
+            ViewState.NO_DATA: "Chưa có dữ liệu số dư.",
+            ViewState.SYNCING: "Đang kiểm tra số dư.",
+            ViewState.REQUIRES_2FA: "Yêu cầu OTP / 2FA.",
+            ViewState.OTP_TIMEOUT: "Không nhận được mã OTP.",
+            ViewState.IP_RATE_LIMITED: "IP đang bị giới hạn.",
+            ViewState.ACCOUNT_LOCKED: "Tài khoản đang bị khóa.",
+            ViewState.INVALID_CREDENTIALS: "Mật khẩu sai.",
         }
         lines.append(guidance[state])
         if item.last_error_message:
             lines.append(f"Chi tiết: {item.last_error_message}")
         return "\n".join(lines)
+
+    @staticmethod
+    def _reconciliation_tooltip(item: AccountListItemDTO) -> str:
+        status = item.reconciliation_status
+        if status == ReconciliationStatus.PENDING:
+            return "Chưa đối soát. Cần chạy kiểm tra để so sánh với số dư nhập."
+        if status == ReconciliationStatus.VERIFIED_MATCH:
+            return "Khớp: số dư thực tế phù hợp với số dư nhập."
+        if status == ReconciliationStatus.DISPUTED_DIFF:
+            return "Chênh lệch: cần xác minh thêm với số dư nhập."
+        if status == ReconciliationStatus.INTERNAL_LEAK:
+            return "Rò rỉ nội bộ: có dấu hiệu tiêu tốn bất thường."
+        if status == ReconciliationStatus.RESOLVED:
+            return "Đã giải quyết và đóng đối soát."
+        return "Không có thông tin đối soát."
 
     @staticmethod
     def _display_value(item: AccountListItemDTO, column: int) -> str:
@@ -380,5 +439,13 @@ class AccountTableModel(QAbstractTableModel):
                 else f"{item.balance_amount:,.2f} {item.balance_currency or ''}".strip()
             )
         if column == 6:
+            return (
+                "—"
+                if item.initial_balance is None
+                else f"{item.initial_balance:,.2f} {item.balance_currency or ''}".strip()
+            )
+        if column == 7:
             return AccountTableModel.STATE_LABELS[item.view_state]
-        return "" if column in (0, 7) else "—"
+        if column == 8:
+            return AccountTableModel.RECONCILIATION_LABELS[item.reconciliation_status]
+        return "" if column in (0, 9) else "—"

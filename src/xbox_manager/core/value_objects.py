@@ -21,8 +21,10 @@ class AccountSortField(StrEnum):
     DISPLAY_NAME = "display_name"
     COUNTRY = "country"
     BALANCE_AMOUNT = "balance_amount"
+    INITIAL_BALANCE = "initial_balance"
     BALANCE_UPDATED_AT = "balance_updated_at"
     LAST_SYNC_STATUS = "last_sync_status"
+    RECONCILIATION_STATUS = "reconciliation_status"
     CREATED_AT = "created_at"
     UPDATED_AT = "updated_at"
 
@@ -71,6 +73,14 @@ class ReconciliationStatus(StrEnum):
     DISPUTED_DIFF = "DISPUTED_DIFF"
     INTERNAL_LEAK = "INTERNAL_LEAK"
     RESOLVED = "RESOLVED"
+
+
+class ReconciliationResolutionReason(StrEnum):
+    """Manual closure reason for a disputed or leaked account case."""
+
+    SELLER_FRAUD = "SELLER_FRAUD"
+    INTERNAL_LEAK = "INTERNAL_LEAK"
+    OTHER = "OTHER"
 
 
 class OrderState(StrEnum):

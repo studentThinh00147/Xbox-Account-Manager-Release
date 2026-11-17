@@ -22,6 +22,14 @@ CREATE TABLE IF NOT EXISTS accounts (
     balance_amount          REAL NULL,
     initial_balance         REAL NULL,
     reconciliation_status   TEXT NOT NULL DEFAULT 'PENDING',
+    reconciliation_resolution_reason TEXT NULL CHECK (
+        reconciliation_resolution_reason IS NULL OR reconciliation_resolution_reason IN (
+            'SELLER_FRAUD', 'INTERNAL_LEAK', 'OTHER'
+        )
+    ),
+    reconciliation_resolved_by TEXT NULL,
+    reconciliation_resolved_at TEXT NULL,
+    reconciliation_note     TEXT NULL,
     imported_at             TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     received_at             TEXT NULL,
     balance_currency        TEXT NULL,

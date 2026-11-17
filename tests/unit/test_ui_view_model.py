@@ -3,8 +3,8 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QHeaderView, QLabel, QMessageBox, QPushButton
+from PySide6.QtCore import QDateTime, Qt
+from PySide6.QtWidgets import QApplication, QHeaderView, QLabel, QMessageBox, QPushButton, QSizePolicy
 from pytestqt.qtbot import QtBot
 
 from tests.unit.mail_config_fakes import FakeMailProbe, FakeMailRepository
@@ -180,6 +180,26 @@ def test_account_dialog_rejects_missing_email(
     dialog._validate()
 
     assert warnings == [("Thiếu email", "Vui lòng nhập địa chỉ email bắt buộc.")]
+
+
+def test_account_dialog_rejects_future_received_at(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = AccountWindow()
+    qtbot.addWidget(window)
+    dialog = AccountDialog(window)
+    dialog.identifier.setText("player@example.com")
+
+    future = QDateTime.currentDateTime().addDays(1)
+    dialog.received_at.setDateTime(future)
+
+    assert dialog.received_at.minimumWidth() >= 220
+    assert dialog.received_at.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Expanding
+    assert dialog.received_at.maximumDateTime() >= QDateTime.currentDateTime().addSecs(-10)
+    assert dialog.received_at.dateTime() <= dialog.received_at.maximumDateTime()
+
+    monkeypatch.setattr("xbox_manager.ui.views.account_window.QMessageBox.warning", lambda *args, **kwargs: None)
+    dialog._validate()
 
 
 def test_window_columns_follow_fixed_and_stretch_policy(qtbot: QtBot) -> None:

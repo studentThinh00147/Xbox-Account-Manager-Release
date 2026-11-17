@@ -23,6 +23,7 @@ from xbox_manager.core.value_objects import (
     BalanceSource,
     BatchStatus,
     OrderState,
+    ReconciliationResolutionReason,
     ReconciliationStatus,
     SyncStatus,
     TransactionProductType,
@@ -125,6 +126,14 @@ def _row_to_account(row: sqlite3.Row) -> Account:
             float(row["initial_balance"]) if row["initial_balance"] is not None else None
         ),
         reconciliation_status=ReconciliationStatus(row["reconciliation_status"]),
+        reconciliation_resolution_reason=(
+            ReconciliationResolutionReason(row["reconciliation_resolution_reason"])
+            if row["reconciliation_resolution_reason"] is not None
+            else None
+        ),
+        reconciliation_resolved_by=row["reconciliation_resolved_by"],
+        reconciliation_resolved_at=_parse_datetime(row["reconciliation_resolved_at"]),
+        reconciliation_note=row["reconciliation_note"],
         imported_at=_parse_datetime(row["imported_at"]) or datetime.now(UTC),
         received_at=_parse_datetime(row["received_at"]),
         balance_currency=row["balance_currency"],
@@ -266,8 +275,10 @@ class SqliteAccountRepository:
             AccountSortField.DISPLAY_NAME: "accounts.display_name",
             AccountSortField.COUNTRY: "accounts.country",
             AccountSortField.BALANCE_AMOUNT: "accounts.balance_amount",
+            AccountSortField.INITIAL_BALANCE: "accounts.initial_balance",
             AccountSortField.BALANCE_UPDATED_AT: "accounts.balance_updated_at",
             AccountSortField.LAST_SYNC_STATUS: "accounts.last_sync_status",
+            AccountSortField.RECONCILIATION_STATUS: "accounts.reconciliation_status",
             AccountSortField.CREATED_AT: "accounts.created_at",
             AccountSortField.UPDATED_AT: "accounts.updated_at",
         }
@@ -277,8 +288,10 @@ class SqliteAccountRepository:
             "accounts.tags, accounts.auth_state, accounts.balance_amount, "
             "accounts.balance_currency, accounts.balance_updated_at, accounts.last_sync_status, "
             "accounts.initial_balance, accounts.reconciliation_status, "
+            "accounts.reconciliation_resolution_reason, accounts.reconciliation_resolved_by, "
+            "accounts.reconciliation_resolved_at, accounts.reconciliation_note, "
             "accounts.last_error_code, accounts.last_error_message, accounts.created_at, "
-            "accounts.updated_at, m.mailbox_address, "
+            "accounts.updated_at, accounts.received_at, m.mailbox_address, "
             "accounts.encrypted_password_blob IS NOT NULL AS has_password, "
             "accounts.encrypted_secret_blob IS NOT NULL AS has_token FROM accounts "
             "LEFT JOIN account_mail_credentials AS m ON m.account_id = accounts.id"
@@ -286,12 +299,32 @@ class SqliteAccountRepository:
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         direction = "DESC" if sort_desc else "ASC"
-        order_by = (
-            f"accounts.balance_amount IS NULL ASC, accounts.balance_amount {direction}"
-            if sort_field == AccountSortField.BALANCE_AMOUNT
-            else f"{columns[sort_field]} {direction}"
+        priority_order = (
+            "CASE accounts.reconciliation_status "
+            "WHEN 'DISPUTED_DIFF' THEN 0 "
+            "WHEN 'INTERNAL_LEAK' THEN 0 "
+            "WHEN 'PENDING' THEN 1 "
+            "WHEN 'VERIFIED_MATCH' THEN 2 "
+            "WHEN 'RESOLVED' THEN 3 "
+            "ELSE 4 END ASC, "
         )
-        query += f" ORDER BY {order_by} LIMIT ? OFFSET ?;"
+        if sort_field == AccountSortField.BALANCE_AMOUNT:
+            order_by = f"accounts.balance_amount IS NULL ASC, accounts.balance_amount {direction}"
+        elif sort_field == AccountSortField.RECONCILIATION_STATUS:
+            order_by = (
+                "CASE accounts.reconciliation_status "
+                "WHEN 'DISPUTED_DIFF' THEN 0 "
+                "WHEN 'INTERNAL_LEAK' THEN 0 "
+                "WHEN 'PENDING' THEN 1 "
+                "WHEN 'VERIFIED_MATCH' THEN 2 "
+                "WHEN 'RESOLVED' THEN 3 "
+                "ELSE 4 END "
+                f"{direction}, "
+                f"{columns[sort_field]} {direction}"
+            )
+        else:
+            order_by = f"{columns[sort_field]} {direction}"
+        query += f" ORDER BY {priority_order}{order_by} LIMIT ? OFFSET ?;"
         params.extend((max(limit, 0), max(offset, 0)))
         cursor = self._conn.cursor()
         try:
@@ -322,7 +355,16 @@ class SqliteAccountRepository:
                         else None
                     ),
                     reconciliation_status=ReconciliationStatus(row["reconciliation_status"]),
+                    reconciliation_resolution_reason=(
+                        ReconciliationResolutionReason(row["reconciliation_resolution_reason"])
+                        if row["reconciliation_resolution_reason"] is not None
+                        else None
+                    ),
+                    reconciliation_resolved_by=row["reconciliation_resolved_by"],
+                    reconciliation_resolved_at=_parse_datetime(row["reconciliation_resolved_at"]),
+                    reconciliation_note=row["reconciliation_note"],
                     mailbox_address=row["mailbox_address"],
+                    received_at=_parse_datetime(row["received_at"]),
                 )
                 for row in cursor.fetchall()
             ]
@@ -432,11 +474,13 @@ class SqliteAccountRepository:
             INSERT INTO accounts (
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount,
-                initial_balance, reconciliation_status, imported_at, received_at,
-                balance_currency,
-                balance_updated_at, balance_source, last_sync_status,
-                last_error_code, last_error_message, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                initial_balance, reconciliation_status,
+                reconciliation_resolution_reason, reconciliation_resolved_by,
+                reconciliation_resolved_at, reconciliation_note, imported_at,
+                received_at, balance_currency, balance_updated_at, balance_source,
+                last_sync_status, last_error_code, last_error_message, created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         params = (
             account.identifier,
@@ -450,6 +494,12 @@ class SqliteAccountRepository:
             account.balance_amount,
             account.initial_balance,
             account.reconciliation_status.value,
+            account.reconciliation_resolution_reason.value
+            if account.reconciliation_resolution_reason is not None
+            else None,
+            account.reconciliation_resolved_by,
+            _format_datetime(account.reconciliation_resolved_at),
+            account.reconciliation_note,
             _format_datetime(account.imported_at),
             _format_datetime(account.received_at),
             account.balance_currency,
@@ -498,6 +548,10 @@ class SqliteAccountRepository:
                 balance_amount = ?,
                 initial_balance = ?,
                 reconciliation_status = ?,
+                reconciliation_resolution_reason = ?,
+                reconciliation_resolved_by = ?,
+                reconciliation_resolved_at = ?,
+                reconciliation_note = ?,
                 imported_at = ?,
                 received_at = ?,
                 balance_currency = ?,
@@ -519,6 +573,12 @@ class SqliteAccountRepository:
             account.balance_amount,
             account.initial_balance,
             account.reconciliation_status.value,
+            account.reconciliation_resolution_reason.value
+            if account.reconciliation_resolution_reason is not None
+            else None,
+            account.reconciliation_resolved_by,
+            _format_datetime(account.reconciliation_resolved_at),
+            account.reconciliation_note,
             _format_datetime(account.imported_at),
             _format_datetime(account.received_at),
             account.balance_currency,
@@ -557,6 +617,10 @@ class SqliteAccountRepository:
                 balance_amount = ?,
                 initial_balance = ?,
                 reconciliation_status = ?,
+                reconciliation_resolution_reason = ?,
+                reconciliation_resolved_by = ?,
+                reconciliation_resolved_at = ?,
+                reconciliation_note = ?,
                 imported_at = ?,
                 received_at = ?,
                 balance_currency = ?,
@@ -579,6 +643,12 @@ class SqliteAccountRepository:
                 account.balance_amount,
                 account.initial_balance,
                 account.reconciliation_status.value,
+                account.reconciliation_resolution_reason.value
+                if account.reconciliation_resolution_reason is not None
+                else None,
+                account.reconciliation_resolved_by,
+                _format_datetime(account.reconciliation_resolved_at),
+                account.reconciliation_note,
                 _format_datetime(account.imported_at),
                 _format_datetime(account.received_at),
                 account.balance_currency,
@@ -604,11 +674,13 @@ class SqliteAccountRepository:
             INSERT INTO accounts (
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount,
-                initial_balance, reconciliation_status, imported_at, received_at,
-                balance_currency,
-                balance_updated_at, balance_source, last_sync_status, last_error_code,
-                last_error_message, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                initial_balance, reconciliation_status,
+                reconciliation_resolution_reason, reconciliation_resolved_by,
+                reconciliation_resolved_at, reconciliation_note, imported_at,
+                received_at, balance_currency, balance_updated_at, balance_source,
+                last_sync_status, last_error_code, last_error_message, created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
@@ -623,6 +695,12 @@ class SqliteAccountRepository:
                 account.balance_amount,
                 account.initial_balance,
                 account.reconciliation_status.value,
+                account.reconciliation_resolution_reason.value
+                if account.reconciliation_resolution_reason is not None
+                else None,
+                account.reconciliation_resolved_by,
+                _format_datetime(account.reconciliation_resolved_at),
+                account.reconciliation_note,
                 _format_datetime(account.imported_at),
                 _format_datetime(account.received_at),
                 account.balance_currency,
@@ -654,11 +732,13 @@ class SqliteAccountRepository:
             INSERT OR IGNORE INTO accounts (
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount,
-                initial_balance, reconciliation_status, imported_at, received_at,
-                balance_currency,
-                balance_updated_at, balance_source, last_sync_status, last_error_code,
-                last_error_message, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                initial_balance, reconciliation_status,
+                reconciliation_resolution_reason, reconciliation_resolved_by,
+                reconciliation_resolved_at, reconciliation_note, imported_at,
+                received_at, balance_currency, balance_updated_at, balance_source,
+                last_sync_status, last_error_code, last_error_message, created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
@@ -673,6 +753,12 @@ class SqliteAccountRepository:
                 account.balance_amount,
                 account.initial_balance,
                 account.reconciliation_status.value,
+                account.reconciliation_resolution_reason.value
+                if account.reconciliation_resolution_reason is not None
+                else None,
+                account.reconciliation_resolved_by,
+                _format_datetime(account.reconciliation_resolved_at),
+                account.reconciliation_note,
                 _format_datetime(account.imported_at),
                 _format_datetime(account.received_at),
                 account.balance_currency,
@@ -700,6 +786,28 @@ class SqliteAccountRepository:
             )
             if cursor.rowcount == 0:
                 raise RecordNotFoundError(f"Account with id {account_id} not found.")
+
+    def resolve_reconciliation(
+        self,
+        account_id: int,
+        reconciliation_status: str,
+        reason: str | None,
+        resolved_by: str | None,
+        resolved_at: datetime | None,
+        note: str | None,
+    ) -> Account | None:
+        """Persist manual resolution metadata for an account that has already been adjudicated."""
+        account = self.get_by_id(account_id)
+        if account is None:
+            return None
+        account.reconciliation_status = ReconciliationStatus(reconciliation_status)
+        account.reconciliation_resolution_reason = (
+            ReconciliationResolutionReason(reason) if reason is not None else None
+        )
+        account.reconciliation_resolved_by = resolved_by.strip() if resolved_by else None
+        account.reconciliation_resolved_at = resolved_at
+        account.reconciliation_note = note.strip() if note is not None else None
+        return self.update(account)
 
     def delete(self, account_id: int) -> bool:
         with transaction(self._conn) as cursor:

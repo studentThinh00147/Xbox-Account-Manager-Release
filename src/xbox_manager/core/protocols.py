@@ -82,6 +82,16 @@ class AccountWriterProtocol(Protocol):
         self, account_id: int, encrypted_password_blob: bytes | None
     ) -> None: ...
 
+    def resolve_reconciliation(
+        self,
+        account_id: int,
+        reconciliation_status: str,
+        reason: str | None,
+        resolved_by: str | None,
+        resolved_at: datetime | None,
+        note: str | None,
+    ) -> Account | None: ...
+
     def update(self, account: Account) -> Account: ...
 
     def delete(self, account_id: int) -> bool: ...

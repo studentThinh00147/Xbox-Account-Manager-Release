@@ -1,6 +1,7 @@
 """Account management use cases and business validation."""
 
 import logging
+from datetime import UTC, datetime
 
 from xbox_manager.core.dto import (
     UNSET,
@@ -30,7 +31,13 @@ from xbox_manager.core.protocols import (
     SecretStoreProtocol,
 )
 from xbox_manager.core.sanitizer import mask_email
-from xbox_manager.core.value_objects import AccountSortField, AuthState, SyncStatus
+from xbox_manager.core.value_objects import (
+    AccountSortField,
+    AuthState,
+    ReconciliationResolutionReason,
+    ReconciliationStatus,
+    SyncStatus,
+)
 from xbox_manager.services.credential_line_parser import CredentialLineParser
 
 MAX_ACCOUNT_LIMIT = 50_000
@@ -138,6 +145,52 @@ class AccountService:
         if account is None:
             raise RecordNotFoundError(f"Account with id {account_id} not found.")
         return account
+
+    def resolve_reconciliation(
+        self,
+        account_id: int,
+        reason: ReconciliationResolutionReason | str,
+        resolved_by: str,
+        note: str | None = None,
+    ) -> Account:
+        """Resolve a disputed or leaked account case when manual verification is complete."""
+        account = self.get_account(account_id)
+        if account.reconciliation_status not in {
+            ReconciliationStatus.DISPUTED_DIFF,
+            ReconciliationStatus.INTERNAL_LEAK,
+        }:
+            raise ValidationError(
+                "Chỉ được đánh dấu giải quyết khi tài khoản đang ở trạng thái chênh lệch hoặc rò rỉ nội bộ."
+            )
+
+        if isinstance(reason, str):
+            try:
+                resolution_reason = ReconciliationResolutionReason(reason)
+            except ValueError as exc:
+                raise ValidationError("Lý do giải quyết không hợp lệ.") from exc
+        else:
+            resolution_reason = reason
+
+        resolver_name = (resolved_by or "").strip()
+        if not resolver_name:
+            raise ValidationError("Thông tin người giải quyết là bắt buộc.")
+
+        normalized_note = note.strip() if note is not None else None
+        account.reconciliation_status = ReconciliationStatus.RESOLVED
+        account.reconciliation_resolution_reason = resolution_reason
+        account.reconciliation_resolved_by = resolver_name
+        account.reconciliation_resolved_at = datetime.now(UTC)
+        account.reconciliation_note = normalized_note
+        if account.id is None:
+            raise ValidationError("Không thể giải quyết tài khoản chưa được lưu.")
+        updated = self._repo.update(account)
+        self._logger.info(
+            "Resolved account %s with reason=%s by=%s",
+            mask_email(updated.identifier),
+            updated.reconciliation_resolution_reason,
+            updated.reconciliation_resolved_by,
+        )
+        return updated
 
     def get_by_identifier(self, identifier: str) -> Account | None:
         """Find an account by a normalized identifier."""

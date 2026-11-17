@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, ClassVar, override
 
 from PySide6.QtCore import (
+    QDateTime,
     QModelIndex,
     QPersistentModelIndex,
     QPoint,
@@ -27,6 +28,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDateTimeEdit,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -41,6 +43,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
@@ -60,7 +63,12 @@ from xbox_manager.core.protocols import (
     MailServerConfigUseCaseProtocol,
     OrderHistoryUseCaseProtocol,
 )
-from xbox_manager.core.value_objects import AccountSortField, ViewState
+from xbox_manager.core.value_objects import (
+    AccountSortField,
+    ReconciliationResolutionReason,
+    ReconciliationStatus,
+    ViewState,
+)
 from xbox_manager.services.account_service import AccountService
 from xbox_manager.services.balance_check_service import BalanceCheckService
 from xbox_manager.ui.viewmodels.account_view_model import AccountViewModel
@@ -162,6 +170,76 @@ def _make_field_with_copy(
     return container
 
 
+class ReconciliationResolutionDialog(QDialog):
+    """Manual resolution dialog for disputed or leaked accounts."""
+
+    def __init__(self, account: AccountListItemDTO, service: AccountService, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._account = account
+        self._service = service
+        self.setWindowTitle("Giải quyết tài khoản")
+        self.resize(500, 300)
+        self.setMinimumWidth(420)
+
+        self.reason_combo = QComboBox()
+        self.reason_combo.addItem("-- Chọn lý do --", "")
+        self.reason_combo.addItem("Người bán gian lận", ReconciliationResolutionReason.SELLER_FRAUD.value)
+        self.reason_combo.addItem("Rò rỉ nội bộ", ReconciliationResolutionReason.INTERNAL_LEAK.value)
+        self.reason_combo.addItem("Khác", ReconciliationResolutionReason.OTHER.value)
+
+        self.resolver_edit = QLineEdit()
+        self.resolver_edit.setPlaceholderText("Nhập tên người xử lý / phê duyệt")
+        self.note_edit = QPlainTextEdit()
+        self.note_edit.setPlaceholderText("Ghi chú xác nhận, chứng cứ, kết quả xử lý...")
+
+        form = QFormLayout()
+        form.addRow("Lý do:", self.reason_combo)
+        form.addRow("Người giải quyết:", self.resolver_edit)
+        form.addRow("Ghi chú:", self.note_edit)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        main = QVBoxLayout(self)
+        main.addLayout(form)
+        main.addWidget(buttons)
+
+    def _selected_reason(self) -> ReconciliationResolutionReason | None:
+        value = self.reason_combo.currentData()
+        if not value:
+            return None
+        try:
+            return ReconciliationResolutionReason(str(value))
+        except ValueError:
+            return None
+
+    @override
+    def accept(self) -> None:
+        reason = self._selected_reason()
+        resolver_name = self.resolver_edit.text().strip()
+        note = self.note_edit.toPlainText().strip()
+        if reason is None:
+            QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng chọn lý do giải quyết.")
+            return
+        if not resolver_name:
+            QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập tên người giải quyết.")
+            return
+        try:
+            self._service.resolve_reconciliation(
+                self._account.id,
+                reason=reason,
+                resolved_by=resolver_name,
+                note=note or None,
+            )
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Không thể lưu", str(exc))
+            return
+        super().accept()
+
+
 class AccountDialog(QDialog):
     """Validated account editor."""
 
@@ -178,6 +256,24 @@ class AccountDialog(QDialog):
         self.recovery_password = QLineEdit()
         self.recovery_password.setEchoMode(QLineEdit.EchoMode.Password)
         self.display_name = QLineEdit()
+        self.received_at = QDateTimeEdit()
+        self.received_at.setDisplayFormat("dd/MM/yyyy HH:mm")
+        self.received_at.setCalendarPopup(True)
+        self.received_at.setMinimumWidth(260)
+        self.received_at.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.received_at.setMaximumDateTime(QDateTime.currentDateTime())
+        self.received_at.setStyleSheet(
+            "QDateTimeEdit { min-height: 34px; min-width: 260px; } "
+            "QCalendarWidget { min-width: 330px; } "
+            "QCalendarWidget QAbstractItemView { min-width: 330px; }"
+        )
+        calendar_widget = self.received_at.calendarWidget()
+        calendar_widget.setMinimumWidth(330)
+        calendar_widget.setGridVisible(True)
+        self.received_at.setToolTip(
+            "Thời điểm tài khoản được nhận từ người bán để đối soát và phát hiện gian lận"
+        )
+        self.received_at.setDateTime(QDateTime.currentDateTime())
 
         self.identifier.setPlaceholderText("name@example.com")
         self.identifier.setToolTip("Địa chỉ email bắt buộc để định danh tài khoản")
@@ -209,6 +305,7 @@ class AccountDialog(QDialog):
             _make_field_with_copy(self.recovery_password, "Mật khẩu Mail khôi phục"),
         )
         form.addRow("Tên hiển thị", self.display_name)
+        form.addRow("Thời gian nhận", self.received_at)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save
         )
@@ -259,6 +356,14 @@ class AccountDialog(QDialog):
                 self, "Mật khẩu mail không hợp lệ", "Mật khẩu mail khôi phục vượt quá 1024 ký tự."
             )
             self.recovery_password.setFocus()
+            return
+        if self.received_at.dateTime() > QDateTime.currentDateTime():
+            QMessageBox.warning(
+                self,
+                "Thời gian không hợp lệ",
+                "Thời gian nhận không được lớn hơn thời điểm hiện tại.",
+            )
+            self.received_at.setFocus()
             return
         self.accept()
 
@@ -348,12 +453,14 @@ class ActionItemDelegate(QStyledItemDelegate):
     ACTIONS = (
         ("Số dư", "check", "Kiểm tra số dư tài khoản", "#067647"),
         ("Lịch sử", "history", "Xem lịch sử đơn hàng", "#7f56d9"),
+        ("Giải quyết", "resolve", "Đánh dấu tài khoản đã giải quyết", "#0e9384"),
         ("Sửa", "edit", "Sửa thông tin tài khoản", "#3538cd"),
         ("Xóa", "delete", "Xóa tài khoản", "#dc2626"),
     )
     NORMAL_COLORS: ClassVar[tuple[QColor, ...]] = (
         QColor("#067647"),
         QColor("#7f56d9"),
+        QColor("#0e9384"),
         QColor("#3538cd"),
         QColor("#dc2626"),
     )
@@ -362,10 +469,12 @@ class ActionItemDelegate(QStyledItemDelegate):
         QBrush(NORMAL_COLORS[1]),
         QBrush(NORMAL_COLORS[2]),
         QBrush(NORMAL_COLORS[3]),
+        QBrush(NORMAL_COLORS[4]),
     )
     HOVER_COLORS: ClassVar[tuple[QColor, ...]] = (
         QColor("#1849a9"),
         QColor("#6941c6"),
+        QColor("#0b7a6d"),
         QColor("#292b9f"),
         QColor("#b91c1c"),
     )
@@ -374,6 +483,7 @@ class ActionItemDelegate(QStyledItemDelegate):
         QBrush(HOVER_COLORS[1]),
         QBrush(HOVER_COLORS[2]),
         QBrush(HOVER_COLORS[3]),
+        QBrush(HOVER_COLORS[4]),
     )
     PRESSED_COLOR: ClassVar[QColor] = QColor("#101828")
     PRESSED_BRUSH: ClassVar[QBrush] = QBrush(PRESSED_COLOR)
@@ -750,10 +860,16 @@ class AccountWindow(QMainWindow):
         header_view.resizeSection(0, 40)
         for column in (1, 2, 3, 4, 5):
             header_view.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        header_view.resizeSection(5, 120)
         header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
-        header_view.resizeSection(6, 140)
+        header_view.resizeSection(6, 120)
         header_view.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        header_view.resizeSection(7, 250)
+        header_view.resizeSection(7, 140)
+        header_view.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
+        header_view.resizeSection(8, 140)
+        header_view.setSectionResizeMode(9, QHeaderView.ResizeMode.Fixed)
+        header_view.resizeSection(9, 220)
         header_view.setStretchLastSection(False)
         self.table.setColumnHidden(2, True)
         self.table.setColumnHidden(3, True)
@@ -763,7 +879,7 @@ class AccountWindow(QMainWindow):
         self.checkbox_delegate = CheckBoxItemDelegate(self.table)
         self.table.setItemDelegateForColumn(0, self.checkbox_delegate)
         self.action_delegate = ActionItemDelegate(self.table)
-        self.table.setItemDelegateForColumn(7, self.action_delegate)
+        self.table.setItemDelegateForColumn(9, self.action_delegate)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.status_label = QLabel("Sẵn sàng")
@@ -947,7 +1063,8 @@ class AccountWindow(QMainWindow):
             3: AccountSortField.DISPLAY_NAME,
             4: AccountSortField.COUNTRY,
             5: AccountSortField.BALANCE_AMOUNT,
-            6: AccountSortField.LAST_SYNC_STATUS,
+            7: AccountSortField.LAST_SYNC_STATUS,
+            8: AccountSortField.RECONCILIATION_STATUS,
         }
         field = fields.get(column)
         if field is not None:
@@ -974,6 +1091,7 @@ class AccountWindow(QMainWindow):
                     identifier=dialog.identifier.text(),
                     password=dialog.password.text() or None,
                     display_name=dialog.display_name.text() or None,
+                    received_at=dialog.received_at.dateTime().toPython(),
                 )
             )
             rec_email = dialog.recovery_email.text().strip()
@@ -1001,10 +1119,13 @@ class AccountWindow(QMainWindow):
         dialog.identifier.setText(item.identifier)
         dialog.identifier.setReadOnly(True)
         dialog.display_name.setText(item.display_name or "")
+        if item.received_at is not None:
+            dialog.received_at.setDateTime(QDateTime.fromSecsSinceEpoch(int(item.received_at.timestamp())))
 
         initial_ms_pwd = ""
         initial_rec_email = item.mailbox_address or ""
         initial_rec_pwd = ""
+        initial_received_at = item.received_at
         try:
             if self._service is not None:
                 initial_ms_pwd = self._service.get_account_password(item.id) or ""
@@ -1028,10 +1149,15 @@ class AccountWindow(QMainWindow):
         new_ms_pwd = dialog.password.text()
         new_rec_email = dialog.recovery_email.text().strip()
         new_rec_pwd = dialog.recovery_password.text()
+        new_received_at = dialog.received_at.dateTime().toPython()
 
         pwd_update = UNSET
         if new_ms_pwd != initial_ms_pwd:
             pwd_update = new_ms_pwd if new_ms_pwd else None
+
+        received_at_update = UNSET
+        if initial_received_at != new_received_at:
+            received_at_update = new_received_at
 
         try:
             self._service.update_by_identifier(
@@ -1039,6 +1165,7 @@ class AccountWindow(QMainWindow):
                 AccountUpdateDTO(
                     display_name=dialog.display_name.text() or None,
                     password=pwd_update,
+                    received_at=received_at_update,
                 ),
             )
 
@@ -1190,10 +1317,30 @@ class AccountWindow(QMainWindow):
             self._start_balance_check([item.id])
         elif action == "history":
             self._show_order_history(row)
+        elif action == "resolve":
+            self._resolve_reconciliation(row)
         elif action == "edit":
             self._edit_row(row)
         elif action == "delete":
             self._delete_rows([row])
+
+    def _resolve_reconciliation(self, row: int) -> None:
+        if self._service is None:
+            return
+        item = self.view_model.model.item_at(row)
+        if item.reconciliation_status not in {
+            ReconciliationStatus.DISPUTED_DIFF,
+            ReconciliationStatus.INTERNAL_LEAK,
+        }:
+            QMessageBox.information(
+                self,
+                "Không thể giải quyết",
+                "Chỉ tài khoản ở trạng thái Chênh lệch hoặc Rò rỉ nội bộ mới được đánh dấu giải quyết.",
+            )
+            return
+        dialog = ReconciliationResolutionDialog(item, self._service, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.view_model.refresh()
 
     def _show_order_history(self, row: int) -> None:
         if self._order_history_service is None:
@@ -1217,6 +1364,12 @@ class AccountWindow(QMainWindow):
         menu = QMenu(self)
         check = menu.addAction("Kiểm tra số dư")
         history = menu.addAction("Lịch sử đơn hàng")
+        resolve = None
+        if item.reconciliation_status in {
+            ReconciliationStatus.DISPUTED_DIFF,
+            ReconciliationStatus.INTERNAL_LEAK,
+        }:
+            resolve = menu.addAction("Giải quyết")
         copy_email = menu.addAction("Sao chép email")
         copy_password = menu.addAction("Sao chép mật khẩu")
         edit = menu.addAction("Chỉnh sửa")
@@ -1227,6 +1380,8 @@ class AccountWindow(QMainWindow):
                 self._start_balance_check([item.id])
         elif chosen == history:
             self._show_order_history(row)
+        elif chosen == resolve and self._service is not None:
+            self._resolve_reconciliation(row)
         elif chosen == copy_email:
             from PySide6.QtWidgets import QApplication
 

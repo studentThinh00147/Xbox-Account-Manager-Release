@@ -18,6 +18,7 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     OrderState,
+    ReconciliationResolutionReason,
     ReconciliationStatus,
     SyncStatus,
     TransactionProductType,
@@ -59,9 +60,14 @@ class AccountListItemDTO:
     country: str | None = None
     initial_balance: float | None = None
     reconciliation_status: ReconciliationStatus = ReconciliationStatus.PENDING
+    reconciliation_resolution_reason: ReconciliationResolutionReason | None = None
+    reconciliation_resolved_by: str | None = None
+    reconciliation_resolved_at: datetime | None = None
+    reconciliation_note: str | None = None
     last_error_code: str | None = None
     last_error_message: str | None = None
     mailbox_address: str | None = None
+    received_at: datetime | None = None
 
     @property
     def view_state(self) -> ViewState:

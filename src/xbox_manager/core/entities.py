@@ -11,6 +11,7 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     BatchStatus,
+    ReconciliationResolutionReason,
     ReconciliationStatus,
     SyncStatus,
     TriggerType,
@@ -39,6 +40,10 @@ class Account:
     balance_amount: float | None = None
     initial_balance: float | None = None
     reconciliation_status: ReconciliationStatus = ReconciliationStatus.PENDING
+    reconciliation_resolution_reason: ReconciliationResolutionReason | None = None
+    reconciliation_resolved_by: str | None = None
+    reconciliation_resolved_at: datetime | None = None
+    reconciliation_note: str | None = None
     imported_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     received_at: datetime | None = None
     balance_currency: str | None = None

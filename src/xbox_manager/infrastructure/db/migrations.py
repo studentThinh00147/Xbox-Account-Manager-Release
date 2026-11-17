@@ -10,7 +10,7 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 8
+TARGET_SCHEMA_VERSION = 9
 
 MAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -353,6 +353,35 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to upgrade database schema from version 7 to version 8",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 8:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            columns = get_account_columns(conn)
+            if "reconciliation_resolution_reason" not in columns:
+                cursor.execute(
+                    "ALTER TABLE accounts ADD COLUMN reconciliation_resolution_reason TEXT NULL "
+                    "CHECK (reconciliation_resolution_reason IS NULL OR "
+                    "reconciliation_resolution_reason IN ('SELLER_FRAUD', 'INTERNAL_LEAK', 'OTHER'));"
+                )
+            if "reconciliation_resolved_by" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_resolved_by TEXT NULL;")
+            if "reconciliation_resolved_at" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_resolved_at TEXT NULL;")
+            if "reconciliation_note" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_note TEXT NULL;")
+            cursor.execute("PRAGMA user_version = 9;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 8 to version 9",
                 safe_details=str(exc),
             ) from exc
         finally:

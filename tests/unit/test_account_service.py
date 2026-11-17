@@ -32,6 +32,8 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     BatchStatus,
+    ReconciliationResolutionReason,
+    ReconciliationStatus,
     SyncStatus,
     TriggerType,
 )
@@ -44,6 +46,50 @@ from xbox_manager.services.account_service import (
 
 def _contains(value: str | None, needle: str) -> bool:
     return value is not None and needle in value.lower()
+
+
+@pytest.mark.unit
+class TestReconciliationResolutionFlow:
+    def test_service_marks_account_resolved_when_required_fields_are_present(self) -> None:
+        service = AccountService(InMemoryAccountRepository(), SecretStore())
+        account = service.create_account(AccountCreateDTO(identifier="buyer@example.com"))
+        account.reconciliation_status = ReconciliationStatus.DISPUTED_DIFF
+        service.repository.update(account)
+
+        resolved = service.resolve_reconciliation(
+            account.id,
+            reason=ReconciliationResolutionReason.SELLER_FRAUD,
+            resolved_by="Nguyễn Văn A",
+            note="Người bán đã hoàn tiền và xác nhận gian lận",
+        )
+
+        assert resolved.reconciliation_status == ReconciliationStatus.RESOLVED
+        assert resolved.reconciliation_resolution_reason == ReconciliationResolutionReason.SELLER_FRAUD
+        assert resolved.reconciliation_resolved_by == "Nguyễn Văn A"
+        assert resolved.reconciliation_note == "Người bán đã hoàn tiền và xác nhận gian lận"
+
+    def test_service_rejects_resolving_from_invalid_status_or_missing_fields(self) -> None:
+        service = AccountService(InMemoryAccountRepository(), SecretStore())
+        account = service.create_account(AccountCreateDTO(identifier="buyer2@example.com"))
+        account.reconciliation_status = ReconciliationStatus.PENDING
+        service.repository.update(account)
+
+        with pytest.raises(ValidationError):
+            service.resolve_reconciliation(
+                account.id,
+                reason=ReconciliationResolutionReason.SELLER_FRAUD,
+                resolved_by="",
+            )
+
+        account.reconciliation_status = ReconciliationStatus.RESOLVED
+        service.repository.update(account)
+
+        with pytest.raises(ValidationError):
+            service.resolve_reconciliation(
+                account.id,
+                reason=ReconciliationResolutionReason.OTHER,
+                resolved_by="Nguyễn Văn B",
+            )
 
 
 def _to_list_item(account: Account) -> AccountListItemDTO:
@@ -63,6 +109,17 @@ def _to_list_item(account: Account) -> AccountListItemDTO:
         has_password=account.encrypted_password_blob is not None,
         has_token=account.encrypted_secret_blob is not None,
     )
+
+
+class SecretStore:
+    def encrypt(self, plaintext: bytes) -> bytes:
+        return b"enc:" + plaintext
+
+    def decrypt(self, ciphertext: bytes) -> bytes:
+        return ciphertext.removeprefix(b"enc:")
+
+    def is_available(self) -> bool:
+        return True
 
 
 class InMemoryAccountRepository:
@@ -235,6 +292,27 @@ class InMemoryAccountRepository:
         stored.id = self._next_account_id
         self._next_account_id += 1
         self._accounts[stored.id] = stored
+        return replace(stored)
+
+    def resolve_reconciliation(
+        self,
+        account_id: int,
+        reconciliation_status: str,
+        reason: str | None,
+        resolved_by: str | None,
+        resolved_at: datetime | None,
+        note: str | None,
+    ) -> Account | None:
+        stored = self._accounts.get(account_id)
+        if stored is None:
+            return None
+        stored.reconciliation_status = ReconciliationStatus(reconciliation_status)
+        stored.reconciliation_resolution_reason = (
+            ReconciliationResolutionReason(reason) if reason is not None else None
+        )
+        stored.reconciliation_resolved_by = resolved_by.strip() if resolved_by else None
+        stored.reconciliation_resolved_at = resolved_at
+        stored.reconciliation_note = note.strip() if note is not None else None
         return replace(stored)
 
     def create_bulk(self, accounts: list[Account]) -> int:
@@ -670,6 +748,25 @@ class TestAccountService:
         assert persisted.display_name == "New Name"
         assert persisted.balance_amount == 42.75
         assert persisted.auth_state == AuthState.AUTHENTICATED
+
+    def test_update_account_info_received_at_is_persisted(
+        self,
+        service: AccountService,
+        repository: InMemoryAccountRepository,
+    ) -> None:
+        created = service.create_account(AccountCreateDTO(identifier="received@outlook.com"))
+        assert created.id is not None
+
+        received_at = datetime(2026, 11, 1, 9, 30, tzinfo=UTC)
+        updated = service.update_account_info(
+            created.id,
+            AccountUpdateDTO(received_at=received_at),
+        )
+
+        assert updated.received_at == received_at
+        persisted = repository.get_by_id(created.id)
+        assert persisted is not None
+        assert persisted.received_at == received_at
 
     def test_update_account_info_not_found_raises(self, service: AccountService) -> None:
         with pytest.raises(RecordNotFoundError):

@@ -1,0 +1,11 @@
+identifier,password,display_name,country,initial_balance,actual_balance,reconciliation_status
+alice@outlook.com,Pass123!,Alice Nguyen,VN,1200.00,1200.00,VERIFIED_MATCH
+bob@outlook.com,Pass123!,Bob Tran,US,500.00,320.00,DISPUTED_DIFF
+charlie@outlook.com,Pass123!,Charlie Brown,SG,800.00,800.00,VERIFIED_MATCH
+diana@outlook.com,Pass123!,Diana Lee,MY,1500.00,1500.00,RESOLVED
+evelyn@outlook.com,Pass123!,Evelyn White,CA,2000.00,1200.00,DISPUTED_DIFF
+frank@outlook.com,Pass123!,Frank Wilson,GB,1000.00,1000.00,VERIFIED_MATCH
+gina@outlook.com,Pass123!,Gina Martin,AU,300.00,0.00,INTERNAL_LEAK
+harry@outlook.com,Pass123!,Harry Kim,KR,600.00,600.00,VERIFIED_MATCH
+irene@outlook.com,Pass123!,Irene Park,JP,950.00,940.00,DISPUTED_DIFF
+jack@outlook.com,Pass123!,Jack Miller,DE,1100.00,1100.00,PENDING
