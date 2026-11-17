@@ -86,8 +86,76 @@ def get_account_columns(conn: sqlite3.Connection) -> set[str]:
         cursor.close()
 
 
+def ensure_accounts_schema_compatibility(conn: sqlite3.Connection) -> None:
+    """Repair partially upgraded databases without requiring a full version reset.
+
+    This guards against stale databases where PRAGMA user_version already matches the
+    target but one or more columns were never added during an earlier migration.
+    """
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='accounts';")
+        if cursor.fetchone() is None:
+            return
+
+        columns = get_account_columns(conn)
+        if "encrypted_password_blob" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN encrypted_password_blob BLOB NULL;")
+        if "country" not in columns:
+            cursor.execute(
+                "ALTER TABLE accounts ADD COLUMN country TEXT NULL "
+                "CHECK (country IS NULL OR length(country) <= 10);"
+            )
+        if "initial_balance" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN initial_balance REAL NULL;")
+        if "reconciliation_status" not in columns:
+            cursor.execute(
+                "ALTER TABLE accounts ADD COLUMN reconciliation_status TEXT NOT NULL DEFAULT 'PENDING' "
+                "CHECK (reconciliation_status IN ('PENDING', 'VERIFIED_MATCH', 'DISPUTED_DIFF', 'INTERNAL_LEAK', 'RESOLVED'));"
+            )
+        if "reconciliation_resolution_reason" not in columns:
+            cursor.execute(
+                "ALTER TABLE accounts ADD COLUMN reconciliation_resolution_reason TEXT NULL "
+                "CHECK (reconciliation_resolution_reason IS NULL OR "
+                "reconciliation_resolution_reason IN ('SELLER_FRAUD', 'INTERNAL_LEAK', 'OTHER'));"
+            )
+        if "reconciliation_resolved_by" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_resolved_by TEXT NULL;")
+        if "reconciliation_resolved_at" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_resolved_at TEXT NULL;")
+        if "reconciliation_note" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_note TEXT NULL;")
+        if "imported_at" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN imported_at TEXT NULL;")
+            cursor.execute(
+                "UPDATE accounts SET imported_at = created_at WHERE imported_at IS NULL;"
+            )
+        if "received_at" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN received_at TEXT NULL;")
+        if "last_error_code" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_code TEXT NULL;")
+        if "last_error_message" not in columns:
+            cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_message TEXT NULL;")
+        if "updated_at" not in columns:
+            cursor.execute(
+                "ALTER TABLE accounts ADD COLUMN updated_at TEXT NOT NULL DEFAULT "
+                "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));"
+            )
+        conn.commit()
+    except sqlite3.Error as exc:
+        with contextlib.suppress(sqlite3.Error):
+            conn.rollback()
+        raise DatabaseCorruptedError(
+            "Failed to repair missing account schema columns.",
+            safe_details=str(exc),
+        ) from exc
+    finally:
+        cursor.close()
+
+
 def initialize_database(conn: sqlite3.Connection) -> None:
     """Initialize or upgrade database schema to TARGET_SCHEMA_VERSION."""
+    ensure_accounts_schema_compatibility(conn)
     current_version = get_schema_version(conn)
 
     if current_version == TARGET_SCHEMA_VERSION:

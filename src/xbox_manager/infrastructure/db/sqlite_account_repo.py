@@ -480,7 +480,7 @@ class SqliteAccountRepository:
                 received_at, balance_currency, balance_updated_at, balance_source,
                 last_sync_status, last_error_code, last_error_message, created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         params = (
             account.identifier,
@@ -680,7 +680,7 @@ class SqliteAccountRepository:
                 received_at, balance_currency, balance_updated_at, balance_source,
                 last_sync_status, last_error_code, last_error_message, created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
@@ -738,7 +738,7 @@ class SqliteAccountRepository:
                 received_at, balance_currency, balance_updated_at, balance_source,
                 last_sync_status, last_error_code, last_error_message, created_at,
                 updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (

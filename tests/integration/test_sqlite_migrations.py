@@ -143,6 +143,45 @@ class TestSqliteMigrations:
         assert PASSWORD_COLUMN in _account_columns(conn)
         conn.close()
 
+    def test_initialize_database_repairs_partial_schema_even_when_version_is_current(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        configure_connection(conn)
+
+        conn.execute(
+            """
+            CREATE TABLE accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                identifier TEXT NOT NULL COLLATE NOCASE,
+                display_name TEXT NULL,
+                note TEXT NULL,
+                tags TEXT NULL,
+                auth_state TEXT NOT NULL DEFAULT 'NOT_AUTHENTICATED',
+                encrypted_secret_blob BLOB NULL,
+                balance_amount REAL NULL,
+                initial_balance REAL NULL,
+                reconciliation_status TEXT NOT NULL DEFAULT 'PENDING',
+                imported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                received_at TEXT NULL,
+                balance_currency TEXT NULL,
+                balance_updated_at TEXT NULL,
+                balance_source TEXT NULL,
+                last_sync_status TEXT NOT NULL DEFAULT 'IDLE',
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            """
+        )
+        set_schema_version(conn, TARGET_SCHEMA_VERSION)
+
+        initialize_database(conn)
+
+        columns = _account_columns(conn)
+        assert "encrypted_password_blob" in columns
+        assert "country" in columns
+        assert "reconciliation_resolution_reason" in columns
+        assert "last_error_code" in columns
+        conn.close()
+
     def test_higher_version_raises_database_corrupted(self) -> None:
         conn = sqlite3.connect(":memory:")
         configure_connection(conn)
