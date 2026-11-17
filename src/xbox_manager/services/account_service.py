@@ -10,6 +10,7 @@ from xbox_manager.core.dto import (
     AccountListItemDTO,
     AccountPageDTO,
     AccountUpdateDTO,
+    MailAccountCredential,
 )
 from xbox_manager.core.entities import (
     Account,
@@ -19,10 +20,15 @@ from xbox_manager.core.exceptions import (
     AccountLimitExceededError,
     InvalidIdentifierError,
     InvalidPasswordError,
+    PersistenceError,
     RecordNotFoundError,
     ValidationError,
 )
-from xbox_manager.core.protocols import AccountRepositoryProtocol, SecretStoreProtocol
+from xbox_manager.core.protocols import (
+    AccountRepositoryProtocol,
+    MailRepositoryProtocol,
+    SecretStoreProtocol,
+)
 from xbox_manager.core.sanitizer import mask_email
 from xbox_manager.core.value_objects import AccountSortField, AuthState, SyncStatus
 from xbox_manager.services.credential_line_parser import CredentialLineParser
@@ -42,11 +48,56 @@ class AccountService:
         self,
         repository: AccountRepositoryProtocol,
         secret_store: SecretStoreProtocol,
+        mail_repository: MailRepositoryProtocol | None = None,
     ) -> None:
         self._repo = repository
         self._secret_store = secret_store
+        self._mail_repository = mail_repository
         self._logger = logging.getLogger("xbox_manager.accounts")
         self._credential_line_parser = CredentialLineParser()
+
+    @property
+    def repository(self) -> AccountRepositoryProtocol:
+        return self._repo
+
+    @property
+    def mail_repository(self) -> MailRepositoryProtocol | None:
+        return self._mail_repository
+
+    def get_mailbox_credential(self, account_id: int) -> MailAccountCredential | None:
+        if self._mail_repository is None:
+            return None
+        return self._mail_repository.get_credential(account_id)
+
+    def get_mailbox_password(self, account_id: int) -> str | None:
+        if self._mail_repository is None:
+            return None
+        return self._mail_repository.get_mailbox_password(account_id)
+
+    def save_mailbox_credential(
+        self,
+        account_id: int,
+        mailbox_address: str,
+        password: str | None = None,
+    ) -> MailAccountCredential | None:
+        if self._mail_repository is None:
+            return None
+        existing = self._mail_repository.get_credential(account_id)
+        if password:
+            cred = MailAccountCredential(
+                account_id=account_id,
+                mailbox_address=mailbox_address,
+                password=password,
+            )
+            return self._mail_repository.save_credential(cred)
+        if existing is not None and existing.encrypted_mail_password_blob is not None:
+            cred = MailAccountCredential(
+                account_id=account_id,
+                mailbox_address=mailbox_address,
+                encrypted_mail_password_blob=existing.encrypted_mail_password_blob,
+            )
+            return self._mail_repository.save_credential(cred)
+        return None
 
     def create_account(self, dto: AccountCreateDTO) -> Account:
         """Validate and persist a new account with secure default state."""
@@ -288,20 +339,34 @@ class AccountService:
         ]
         return self.import_accounts_bulk(batch_dtos)
 
-    def import_credentials_bulk(self, lines: list[str]) -> tuple[int, int, list[str]]:
+    def import_credentials_bulk(
+        self,
+        lines: list[str],
+        delimiter: str | None = None,
+    ) -> tuple[int, int, list[str]]:
         accounts_to_create: list[Account] = []
+        parsed_mailboxes: dict[str, tuple[int, str, str]] = {}
         error_lines: list[str] = []
+        existing_identifiers = set(self._repo.list_identifiers())
         first_non_empty = True
+        selected_delimiter = self._credential_line_parser.normalize_delimiter(delimiter)
         for index, line in enumerate(lines, start=1):
             if not line.strip():
                 continue
-            if first_non_empty and self._credential_line_parser.is_header(line):
+            if first_non_empty and self._credential_line_parser.is_header(line, selected_delimiter):
                 first_non_empty = False
                 continue
             first_non_empty = False
-            parsed_line = self._credential_line_parser.parse_extended(line)
+            parsed_line = self._credential_line_parser.parse_extended(
+                line,
+                delimiter=selected_delimiter,
+            )
             if parsed_line is None:
-                error_lines.append(f"Row {index}: Missing delimiter")
+                expected_format = selected_delimiter or "một hoặc nhiều khoảng trắng"
+                error_lines.append(
+                    f"Row {index}: Missing or invalid delimiter; "
+                    f"expected '{expected_format}' format."
+                )
                 continue
             identifier = parsed_line.identifier
             try:
@@ -311,33 +376,88 @@ class AccountService:
                     or "@" not in identifier
                 ):
                     raise InvalidIdentifierError("Account identifier is empty or invalid.")
+                if (
+                    parsed_line.mailbox_address is not None
+                    and parsed_line.mailbox_password is not None
+                    and self._mail_repository is None
+                ):
+                    raise PersistenceError(
+                        "A mail repository is required to import 2FA mailbox credentials."
+                    )
                 encrypted_password_blob = self._encrypt_password(parsed_line.password)
+                if parsed_line.mailbox_address is not None:
+                    if parsed_line.mailbox_password is None:
+                        raise InvalidPasswordError("Mailbox password must not be empty.")
+                    self._validate_mailbox_credential(
+                        parsed_line.mailbox_address, parsed_line.mailbox_password
+                    )
             except ValidationError as exc:
                 error_lines.append(f"Row {index}: {exc.message}")
                 continue
-            balance_amount = (
-                float(parsed_line.balance_amount)
-                if parsed_line.balance_amount is not None
-                else None
-            )
             accounts_to_create.append(
                 Account(
                     identifier=identifier,
                     display_name=parsed_line.display_name,
                     country=parsed_line.country,
                     encrypted_password_blob=encrypted_password_blob,
-                    balance_amount=balance_amount,
-                    balance_currency="USD" if balance_amount is not None else None,
+                    balance_amount=None,
+                    balance_currency=None,
                     auth_state=AuthState.NOT_AUTHENTICATED,
                     last_sync_status=self._normalize_sync_status(parsed_line.status),
                 )
             )
+            if parsed_line.mailbox_address is not None and parsed_line.mailbox_password is not None:
+                parsed_mailboxes[identifier] = (
+                    index,
+                    parsed_line.mailbox_address,
+                    parsed_line.mailbox_password,
+                )
         if self._repo.count_accounts() + len(accounts_to_create) > MAX_ACCOUNT_LIMIT:
             raise AccountLimitExceededError("The maximum of 50000 accounts has been reached.")
         inserted_count, duplicate_count = self._repo.create_bulk_ignore_duplicates(
             accounts_to_create
         )
+        self._save_imported_mailboxes(parsed_mailboxes, existing_identifiers, error_lines)
         return inserted_count, duplicate_count, error_lines
+
+    def _save_imported_mailboxes(
+        self,
+        parsed_mailboxes: dict[str, tuple[int, str, str]],
+        existing_identifiers: set[str],
+        error_lines: list[str],
+    ) -> None:
+        if self._mail_repository is None:
+            return
+        for identifier, (
+            row_number,
+            mailbox_address,
+            mailbox_password,
+        ) in parsed_mailboxes.items():
+            if identifier in existing_identifiers:
+                continue
+            account = self._repo.get_by_identifier(identifier)
+            if account is None or account.id is None:
+                error_lines.append(
+                    f"Row {row_number}: Account was imported but its mailbox could not be linked."
+                )
+                continue
+            try:
+                self._mail_repository.save_credential(
+                    MailAccountCredential(
+                        account_id=account.id,
+                        mailbox_address=mailbox_address,
+                        password=mailbox_password,
+                    )
+                )
+            except (PersistenceError, ValidationError) as exc:
+                error_lines.append(f"Row {row_number}: {exc.message}")
+
+    @staticmethod
+    def _validate_mailbox_credential(mailbox_address: str, password: str) -> None:
+        if "@" not in mailbox_address or not password.strip():
+            raise InvalidPasswordError("Mailbox address and password must not be empty.")
+        if len(password) > MAX_PASSWORD_LENGTH:
+            raise InvalidPasswordError("Mailbox password must not exceed 1024 characters.")
 
     def clear_auth_credentials(self, account_id: int) -> Account:
         """Remove encrypted credentials and mark the account unauthenticated."""

@@ -7,15 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from xbox_manager.core.entities import (
-    Account,
+from xbox_manager.core.dto import (
     AccountBatchItemDTO,
     AccountCreateDTO,
     AccountFilterDTO,
     AccountUpdateDTO,
-    SyncAccountError,
-    SyncBatch,
 )
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
     AccountDuplicateError,
     InvalidIdentifierError,
@@ -29,6 +27,7 @@ from xbox_manager.core.value_objects import (
     TriggerType,
 )
 from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
+from xbox_manager.infrastructure.db.sqlite_mail_repo import SqliteMailRepository
 from xbox_manager.infrastructure.security.dpapi_store import DevFallbackSecretStore
 from xbox_manager.services.account_service import AccountService
 
@@ -79,6 +78,32 @@ class TestAccountServiceIntegration:
         assert first is not None
         assert first.encrypted_password_blob is not None
         assert mock_secret_store.decrypt(first.encrypted_password_blob) == b"password-one"
+
+    def test_import_credentials_bulk_persists_2fa_mailbox(
+        self,
+        in_memory_db: sqlite3.Connection,
+        mock_secret_store: DevFallbackSecretStore,
+    ) -> None:
+        account_repository = SqliteAccountRepository(in_memory_db)
+        mail_repository = SqliteMailRepository(in_memory_db, mock_secret_store)
+        service = AccountService(
+            repository=account_repository,
+            secret_store=mock_secret_store,
+            mail_repository=mail_repository,
+        )
+
+        inserted, duplicates, errors = service.import_credentials_bulk(
+            ["user@outlook.com  LoginPass!  mail@hc0210.top  MailPass!  200"]
+        )
+
+        assert (inserted, duplicates, errors) == (1, 0, [])
+        account = account_repository.get_by_identifier("user@outlook.com")
+        assert account is not None
+        assert account.id is not None
+        credential = mail_repository.get_credential(account.id)
+        assert credential is not None
+        assert credential.mailbox_address == "mail@hc0210.top"
+        assert mail_repository.get_mailbox_password(account.id) == "MailPass!"
 
     def test_account_lifecycle_end_to_end(
         self,

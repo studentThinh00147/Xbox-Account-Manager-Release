@@ -5,9 +5,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from xbox_manager.core.entities import (
+from xbox_manager.core.dto import (
     UNSET,
-    Account,
     AccountBalanceUpdateDTO,
     AccountBatchItemDTO,
     AccountCreateDTO,
@@ -15,9 +14,8 @@ from xbox_manager.core.entities import (
     AccountListItemDTO,
     AccountPageDTO,
     AccountUpdateDTO,
-    SyncAccountError,
-    SyncBatch,
 )
+from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.value_objects import (
     AccountSortField,
     AuthState,

@@ -1,4 +1,4 @@
-"""Core Domain Entities and Data Transfer Objects.
+"""Core Domain Entities.
 
 Pure Python with zero external framework dependencies.
 All entities use slots=True for memory efficiency.
@@ -7,16 +7,6 @@ All entities use slots=True for memory efficiency.
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from xbox_manager.core.dto import (
-    UNSET,
-    AccountBalanceUpdateDTO,
-    AccountBatchItemDTO,
-    AccountCreateDTO,
-    AccountFilterDTO,
-    AccountListItemDTO,
-    AccountPageDTO,
-    AccountUpdateDTO,
-)
 from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
@@ -26,15 +16,7 @@ from xbox_manager.core.value_objects import (
 )
 
 __all__ = [
-    "UNSET",
     "Account",
-    "AccountBalanceUpdateDTO",
-    "AccountBatchItemDTO",
-    "AccountCreateDTO",
-    "AccountFilterDTO",
-    "AccountListItemDTO",
-    "AccountPageDTO",
-    "AccountUpdateDTO",
     "SyncAccountError",
     "SyncBatch",
 ]
@@ -58,6 +40,8 @@ class Account:
     balance_updated_at: datetime | None = None
     balance_source: BalanceSource | None = None
     last_sync_status: SyncStatus = SyncStatus.IDLE
+    last_error_code: str | None = None
+    last_error_message: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 

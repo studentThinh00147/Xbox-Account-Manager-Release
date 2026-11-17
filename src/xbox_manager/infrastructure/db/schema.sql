@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     balance_updated_at      TEXT NULL,
     balance_source          TEXT NULL,
     last_sync_status        TEXT NOT NULL DEFAULT 'IDLE',
+    last_error_code         TEXT NULL,
+    last_error_message      TEXT NULL,
     created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 
@@ -97,7 +99,32 @@ CREATE TABLE IF NOT EXISTS sync_account_errors (
 );
 
 -- ----------------------------------------------------------------------------
--- 4. HỆ THỐNG CHỈ MỤC TỐI ƯU HÓA HIỆU NĂNG (INDEXES)
+-- 4. BẢNG: order_history
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS order_history (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id              INTEGER NOT NULL,
+    order_id                TEXT NOT NULL,
+    ordered_date            TEXT NOT NULL,
+    description             TEXT NOT NULL,
+    amount                  REAL NOT NULL,
+    currency                TEXT NOT NULL,
+    order_state             TEXT NOT NULL,
+    transaction_status      INTEGER NOT NULL DEFAULT 0,
+    piid                    TEXT NULL,
+    user_id                 TEXT NULL,
+    email                   TEXT NULL,
+    country                 TEXT NULL,
+    line_items_json         TEXT NULL,
+    synced_at               TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+
+    CONSTRAINT uq_order_history_account_order UNIQUE (account_id, order_id),
+    CONSTRAINT fk_order_history_account_id FOREIGN KEY (account_id)
+        REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+-- ----------------------------------------------------------------------------
+-- 5. HỆ THỐNG CHỈ MỤC TỐI ƯU HÓA HIỆU NĂNG (INDEXES)
 -- ----------------------------------------------------------------------------
 CREATE INDEX IF NOT EXISTS idx_accounts_auth_state
 ON accounts(auth_state);
@@ -125,3 +152,43 @@ ON sync_account_errors(batch_id, account_id);
 
 CREATE INDEX IF NOT EXISTS idx_sync_account_errors_code
 ON sync_account_errors(error_code);
+
+CREATE INDEX IF NOT EXISTS idx_order_history_account_id
+ON order_history(account_id);
+
+CREATE INDEX IF NOT EXISTS idx_order_history_ordered_date
+ON order_history(ordered_date DESC);
+-- ----------------------------------------------------------------------------
+-- 6. BẢNG: mail_server_configs
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS mail_server_configs (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain                  TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    mail_host               TEXT NOT NULL,
+    port                    INTEGER NOT NULL DEFAULT 993 CHECK (port BETWEEN 1 AND 65535),
+    use_ssl                 INTEGER NOT NULL DEFAULT 1 CHECK (use_ssl = 1),
+    enabled                 INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+-- ----------------------------------------------------------------------------
+-- 7. BẢNG: account_mail_credentials
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS account_mail_credentials (
+    account_id                  INTEGER PRIMARY KEY,
+    mailbox_address             TEXT NOT NULL COLLATE NOCASE,
+    encrypted_mail_password_blob BLOB NOT NULL,
+    updated_at                  TEXT NOT NULL DEFAULT (
+        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+    ),
+
+    CONSTRAINT fk_mail_credentials_account_id FOREIGN KEY (account_id)
+        REFERENCES accounts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_mail_server_configs_domain
+ON mail_server_configs(domain);
+
+CREATE INDEX IF NOT EXISTS idx_account_mail_credentials_mailbox
+ON account_mail_credentials(mailbox_address);

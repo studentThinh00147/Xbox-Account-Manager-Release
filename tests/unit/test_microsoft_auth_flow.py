@@ -251,11 +251,10 @@ class TestAuthenticateCredentials:
     @pytest.mark.parametrize(
         "destination",
         [
-            "https://login.live.com/identity/confirm?ru=1",
             "https://login.live.com/ABUSE?ru=1",
         ],
     )
-    def test_redirect_to_identity_confirmation_is_restricted(self, destination: str) -> None:
+    def test_redirect_to_restricted_destination_is_restricted(self, destination: str) -> None:
         flow, _transport = _flow(
             [HttpResponseDTO(status_code=302, headers={"Location": destination}, url=URL_POST)]
         )
@@ -589,7 +588,7 @@ class TestAcquirePifdToken:
         with pytest.raises(AccessDeniedError, match="từ chối"):
             asyncio.run(flow.acquire_pifd_token({}))
 
-    def test_identity_confirmation_raises_restricted(self) -> None:
+    def test_identity_confirmation_raises_step_up(self) -> None:
         flow, _transport = _flow(
             [
                 HttpResponseDTO(
@@ -599,7 +598,7 @@ class TestAcquirePifdToken:
             ]
         )
 
-        with pytest.raises(AccountRestrictedError, match="bị khóa"):
+        with pytest.raises(StepUpRequiredError):
             asyncio.run(flow.acquire_pifd_token({}))
 
     def test_arkose_redirect_raises_step_up_required(self) -> None:

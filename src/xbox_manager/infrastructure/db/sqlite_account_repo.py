@@ -1,5 +1,6 @@
 """SQLite implementation of AccountRepositoryProtocol."""
 
+import json
 import sqlite3
 from datetime import UTC, datetime
 
@@ -7,6 +8,8 @@ from xbox_manager.core.dto import (
     AccountBalanceUpdateDTO,
     AccountFilterDTO,
     AccountListItemDTO,
+    OrderLineItemDTO,
+    OrderTransactionDTO,
 )
 from xbox_manager.core.entities import Account, SyncAccountError, SyncBatch
 from xbox_manager.core.exceptions import (
@@ -19,7 +22,9 @@ from xbox_manager.core.value_objects import (
     AuthState,
     BalanceSource,
     BatchStatus,
+    OrderState,
     SyncStatus,
+    TransactionProductType,
     TriggerType,
 )
 from xbox_manager.infrastructure.db.connection import transaction
@@ -27,6 +32,60 @@ from xbox_manager.infrastructure.db.connection import transaction
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _serialize_line_items(line_items: tuple[OrderLineItemDTO, ...]) -> str:
+    data = [
+        {
+            "line_item_id": item.line_item_id,
+            "product_id": item.product_id,
+            "sku_id": item.sku_id,
+            "product_type": item.product_type,
+            "description": item.description,
+            "quantity": item.quantity,
+            "total_amount": item.total_amount,
+            "tax": item.tax,
+            "classified_type": str(item.classified_type.value),
+            "robux_amount": item.robux_amount,
+        }
+        for item in line_items
+    ]
+    return json.dumps(data, separators=(",", ":"))
+
+
+def _deserialize_line_items(raw_json: str | None) -> tuple[OrderLineItemDTO, ...]:
+    if not raw_json:
+        return ()
+    try:
+        items_data = json.loads(raw_json)
+        if not isinstance(items_data, list):
+            return ()
+        items: list[OrderLineItemDTO] = []
+        for d in items_data:
+            if not isinstance(d, dict):
+                continue
+            type_val = str(d.get("classified_type", "UNKNOWN")).upper()
+            try:
+                classified_type = TransactionProductType(type_val)
+            except ValueError:
+                classified_type = TransactionProductType.UNKNOWN
+            items.append(
+                OrderLineItemDTO(
+                    line_item_id=str(d.get("line_item_id", "")),
+                    product_id=str(d.get("product_id", "")),
+                    sku_id=str(d.get("sku_id", "")),
+                    product_type=str(d.get("product_type", "")),
+                    description=str(d.get("description", "")),
+                    quantity=int(d.get("quantity", 1)),
+                    total_amount=float(d.get("total_amount", 0.0)),
+                    tax=float(d.get("tax", 0.0)),
+                    classified_type=classified_type,
+                    robux_amount=d.get("robux_amount"),
+                )
+            )
+        return tuple(items)
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return ()
 
 
 def _format_datetime(dt: datetime | None) -> str | None:
@@ -65,6 +124,8 @@ def _row_to_account(row: sqlite3.Row) -> Account:
         balance_updated_at=_parse_datetime(row["balance_updated_at"]),
         balance_source=BalanceSource(row["balance_source"]) if row["balance_source"] else None,
         last_sync_status=SyncStatus(row["last_sync_status"]),
+        last_error_code=row["last_error_code"],
+        last_error_message=row["last_error_message"],
         created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
         updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
     )
@@ -193,28 +254,32 @@ class SqliteAccountRepository:
         sort_desc: bool = False,
     ) -> list[AccountListItemDTO]:
         columns = {
-            AccountSortField.ID: "id",
-            AccountSortField.IDENTIFIER: "identifier",
-            AccountSortField.DISPLAY_NAME: "display_name",
-            AccountSortField.COUNTRY: "country",
-            AccountSortField.BALANCE_AMOUNT: "balance_amount",
-            AccountSortField.BALANCE_UPDATED_AT: "balance_updated_at",
-            AccountSortField.LAST_SYNC_STATUS: "last_sync_status",
-            AccountSortField.CREATED_AT: "created_at",
-            AccountSortField.UPDATED_AT: "updated_at",
+            AccountSortField.ID: "accounts.id",
+            AccountSortField.IDENTIFIER: "accounts.identifier",
+            AccountSortField.DISPLAY_NAME: "accounts.display_name",
+            AccountSortField.COUNTRY: "accounts.country",
+            AccountSortField.BALANCE_AMOUNT: "accounts.balance_amount",
+            AccountSortField.BALANCE_UPDATED_AT: "accounts.balance_updated_at",
+            AccountSortField.LAST_SYNC_STATUS: "accounts.last_sync_status",
+            AccountSortField.CREATED_AT: "accounts.created_at",
+            AccountSortField.UPDATED_AT: "accounts.updated_at",
         }
         conditions, params = _filter_conditions(filter_dto)
         query = (
-            "SELECT id, identifier, display_name, country, tags, auth_state, balance_amount, "
-            "balance_currency, balance_updated_at, last_sync_status, created_at, updated_at, "
-            "encrypted_password_blob IS NOT NULL AS has_password, "
-            "encrypted_secret_blob IS NOT NULL AS has_token FROM accounts"
+            "SELECT accounts.id, accounts.identifier, accounts.display_name, accounts.country, "
+            "accounts.tags, accounts.auth_state, accounts.balance_amount, "
+            "accounts.balance_currency, accounts.balance_updated_at, accounts.last_sync_status, "
+            "accounts.last_error_code, accounts.last_error_message, accounts.created_at, "
+            "accounts.updated_at, m.mailbox_address, "
+            "accounts.encrypted_password_blob IS NOT NULL AS has_password, "
+            "accounts.encrypted_secret_blob IS NOT NULL AS has_token FROM accounts "
+            "LEFT JOIN account_mail_credentials AS m ON m.account_id = accounts.id"
         )
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
         direction = "DESC" if sort_desc else "ASC"
         order_by = (
-            f"balance_amount IS NULL ASC, balance_amount {direction}"
+            f"accounts.balance_amount IS NULL ASC, accounts.balance_amount {direction}"
             if sort_field == AccountSortField.BALANCE_AMOUNT
             else f"{columns[sort_field]} {direction}"
         )
@@ -236,11 +301,14 @@ class SqliteAccountRepository:
                     balance_currency=row["balance_currency"],
                     balance_updated_at=_parse_datetime(row["balance_updated_at"]),
                     last_sync_status=SyncStatus(row["last_sync_status"]),
+                    last_error_code=row["last_error_code"],
+                    last_error_message=row["last_error_message"],
                     created_at=_parse_datetime(row["created_at"]) or datetime.now(UTC),
                     updated_at=_parse_datetime(row["updated_at"]) or datetime.now(UTC),
                     has_password=bool(row["has_password"]),
                     has_token=bool(row["has_token"]),
                     country=row["country"],
+                    mailbox_address=row["mailbox_address"],
                 )
                 for row in cursor.fetchall()
             ]
@@ -351,8 +419,8 @@ class SqliteAccountRepository:
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
                 balance_updated_at, balance_source, last_sync_status,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                last_error_code, last_error_message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         params = (
             account.identifier,
@@ -368,6 +436,8 @@ class SqliteAccountRepository:
             _format_datetime(account.balance_updated_at),
             account.balance_source.value if account.balance_source else None,
             account.last_sync_status.value,
+            account.last_error_code,
+            account.last_error_message,
             _format_datetime(account.created_at),
             _format_datetime(account.updated_at),
         )
@@ -409,7 +479,9 @@ class SqliteAccountRepository:
                 balance_currency = ?,
                 balance_updated_at = ?,
                 balance_source = ?,
-                last_sync_status = ?
+                last_sync_status = ?,
+                last_error_code = ?,
+                last_error_message = ?
             WHERE id = ?;
         """
         params = (
@@ -425,6 +497,8 @@ class SqliteAccountRepository:
             _format_datetime(account.balance_updated_at),
             account.balance_source.value if account.balance_source else None,
             account.last_sync_status.value,
+            account.last_error_code,
+            account.last_error_message,
             account.id,
         )
 
@@ -456,7 +530,9 @@ class SqliteAccountRepository:
                 balance_currency = ?,
                 balance_updated_at = ?,
                 balance_source = ?,
-                last_sync_status = ?
+                last_sync_status = ?,
+                last_error_code = ?,
+                last_error_message = ?
             WHERE id = ?;
         """
         rows = [
@@ -473,6 +549,8 @@ class SqliteAccountRepository:
                 _format_datetime(account.balance_updated_at),
                 account.balance_source.value if account.balance_source else None,
                 account.last_sync_status.value,
+                account.last_error_code,
+                account.last_error_message,
                 account.id,
             )
             for account in accounts
@@ -490,8 +568,9 @@ class SqliteAccountRepository:
             INSERT INTO accounts (
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
-                balance_updated_at, balance_source, last_sync_status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                balance_updated_at, balance_source, last_sync_status, last_error_code,
+                last_error_message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
@@ -508,6 +587,8 @@ class SqliteAccountRepository:
                 _format_datetime(account.balance_updated_at),
                 account.balance_source.value if account.balance_source else None,
                 account.last_sync_status.value,
+                account.last_error_code,
+                account.last_error_message,
                 _format_datetime(account.created_at),
                 _format_datetime(account.updated_at),
             )
@@ -531,8 +612,9 @@ class SqliteAccountRepository:
             INSERT OR IGNORE INTO accounts (
                 identifier, display_name, country, note, tags, auth_state,
                 encrypted_secret_blob, encrypted_password_blob, balance_amount, balance_currency,
-                balance_updated_at, balance_source, last_sync_status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                balance_updated_at, balance_source, last_sync_status, last_error_code,
+                last_error_message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         rows = [
             (
@@ -549,6 +631,8 @@ class SqliteAccountRepository:
                 _format_datetime(account.balance_updated_at),
                 account.balance_source.value if account.balance_source else None,
                 account.last_sync_status.value,
+                account.last_error_code,
+                account.last_error_message,
                 _format_datetime(account.created_at),
                 _format_datetime(account.updated_at),
             )
@@ -609,6 +693,8 @@ class SqliteAccountRepository:
                 balance_updated_at = ?,
                 balance_source = ?,
                 last_sync_status = ?,
+                last_error_code = CASE WHEN ? = 'SUCCESS' THEN NULL ELSE last_error_code END,
+                last_error_message = CASE WHEN ? = 'SUCCESS' THEN NULL ELSE last_error_message END,
                 country = COALESCE(?, country),
                 display_name = COALESCE(?, display_name)
             WHERE id = ?;
@@ -618,6 +704,8 @@ class SqliteAccountRepository:
             currency.upper() if currency else None,
             _format_datetime(updated_at),
             source.value if source else None,
+            status.value,
+            status.value,
             status.value,
             country.strip().upper() if country and len(country.strip()) == 2 else country,
             display_name,
@@ -639,6 +727,8 @@ class SqliteAccountRepository:
                 balance_updated_at = ?,
                 balance_source = ?,
                 last_sync_status = ?,
+                last_error_code = ?,
+                last_error_message = ?,
                 country = COALESCE(?, country),
                 display_name = COALESCE(?, display_name)
             WHERE id = ?;
@@ -650,6 +740,8 @@ class SqliteAccountRepository:
                 _format_datetime(u.balance_updated_at),
                 u.balance_source.value if u.balance_source else None,
                 u.last_sync_status.value,
+                u.last_error_code,
+                u.last_error_message,
                 u.country.strip().upper()
                 if u.country and len(u.country.strip()) == 2
                 else u.country,
@@ -816,3 +908,91 @@ class SqliteAccountRepository:
             if auto_vacuum_mode is not None and int(auto_vacuum_mode[0]) == 2:
                 cursor.execute("PRAGMA incremental_vacuum;")
             return deleted_count
+
+    def save_order_history(self, account_id: int, orders: list[OrderTransactionDTO]) -> int:
+        """Persist or update order transactions for an account."""
+        if not orders:
+            return 0
+        query = """
+            INSERT INTO order_history (
+                account_id, order_id, ordered_date, description, amount,
+                currency, order_state, transaction_status, piid, user_id,
+                email, country, line_items_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account_id, order_id) DO UPDATE SET
+                ordered_date = excluded.ordered_date,
+                description = excluded.description,
+                amount = excluded.amount,
+                currency = excluded.currency,
+                order_state = excluded.order_state,
+                transaction_status = excluded.transaction_status,
+                piid = excluded.piid,
+                user_id = excluded.user_id,
+                email = excluded.email,
+                country = excluded.country,
+                line_items_json = excluded.line_items_json,
+                synced_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now');
+        """
+        rows = [
+            (
+                account_id,
+                order.order_id,
+                _format_datetime(order.ordered_date),
+                order.description,
+                order.amount,
+                order.currency,
+                str(order.order_state.value),
+                order.transaction_status,
+                order.piid,
+                order.user_id,
+                order.email,
+                order.country,
+                _serialize_line_items(order.line_items),
+            )
+            for order in orders
+        ]
+        with transaction(self._conn) as cursor:
+            cursor.executemany(query, rows)
+            return len(rows)
+
+    def get_order_history(self, account_id: int) -> list[OrderTransactionDTO]:
+        """Retrieve stored order history for an account ordered by date descending."""
+        query = """
+            SELECT order_id, ordered_date, description, amount, currency,
+                   order_state, transaction_status, piid, user_id, email,
+                   country, line_items_json
+            FROM order_history
+            WHERE account_id = ?
+            ORDER BY ordered_date DESC;
+        """
+        cursor = self._conn.cursor()
+        try:
+            cursor.execute(query, (account_id,))
+            rows = cursor.fetchall()
+            results: list[OrderTransactionDTO] = []
+            for row in rows:
+                state_str = str(row["order_state"]).upper()
+                try:
+                    order_state = OrderState(state_str)
+                except ValueError:
+                    order_state = OrderState.UNKNOWN
+                results.append(
+                    OrderTransactionDTO(
+                        order_id=str(row["order_id"]),
+                        ordered_date=_parse_datetime(row["ordered_date"]) or datetime.now(UTC),
+                        description=str(row["description"]),
+                        amount=float(row["amount"]),
+                        currency=str(row["currency"]),
+                        order_state=order_state,
+                        transaction_status=int(row["transaction_status"]),
+                        piid=str(row["piid"]) if row["piid"] else None,
+                        user_id=str(row["user_id"]) if row["user_id"] else None,
+                        email=str(row["email"]) if row["email"] else None,
+                        country=str(row["country"]) if row["country"] else None,
+                        line_items=_deserialize_line_items(row["line_items_json"]),
+                    )
+                )
+            return results
+        finally:
+            cursor.close()

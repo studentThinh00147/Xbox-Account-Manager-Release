@@ -83,6 +83,10 @@ class TokenExpiredError(AuthenticationError):
     """Authentication token has expired and requires refresh or re-login."""
 
 
+class InvalidOtpError(AuthenticationError):
+    """Provided one-time passcode was rejected or expired."""
+
+
 class StepUpRequiredError(AuthenticationError):
     """Interactive authentication step-up required (MFA / CAPTCHA challenge)."""
 
@@ -131,3 +135,39 @@ class UnsupportedBalanceError(BalanceApiError):
 
 class OperationCancelledError(AppError):
     """Operation was cancelled gracefully by user request."""
+
+
+class UnsupportedProofTypeError(AppError):
+    """Account requires a 2FA proof type that this application does not support."""
+
+
+class MailConfigError(AppError):
+    """Base class for mail server configuration errors."""
+
+
+class MailConfigNotFoundError(MailConfigError):
+    """Mail server configuration could not be found."""
+
+
+class MailConfigConflictError(MailConfigError):
+    """A mail server configuration already exists for the domain."""
+
+
+class MailServerConfigMissingError(MailConfigError):
+    """No mail server configuration exists for a required domain."""
+
+
+class MailServerConfigDisabledError(MailConfigError):
+    """Mail server configuration exists but is disabled."""
+
+
+class MailAuthError(AppError):
+    """Mailbox authentication was rejected by the mail server."""
+
+
+class MailServerError(AppError):
+    """Mail server is unreachable or returned an invalid protocol response."""
+
+
+class OtpTimeoutError(AppError):
+    """No verification email containing a valid OTP arrived before the deadline."""

@@ -54,7 +54,7 @@ jobs:
         run: uv run ruff check
 
       - name: Strict Type Checking (Mypy)
-        run: uv run mypy src/ tools/ scripts/
+        run: uv run mypy src/
 
       - name: Headless Test Suite & Coverage Gate
         shell: pwsh

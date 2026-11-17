@@ -38,6 +38,8 @@ htmlcov/
 *.sqlite3
 *.bin
 personal-info.txt
+message.txt
+*.local.txt
 
 # Logs
 *.log
@@ -57,7 +59,13 @@ logs/
 .gemini/
 .codegraph/
 .mcp.json
-AGENTS.md
-CLAUDE.md
+# AGENTS.md
+# CLAUDE.md
 GEMINI.md
 opencode.jsonc
+
+# Local runbooks, probe tools and capture artifacts
+run.txt
+runbook.txt
+docs/spec/2fa_artifacts/
+tools/probe_*.py

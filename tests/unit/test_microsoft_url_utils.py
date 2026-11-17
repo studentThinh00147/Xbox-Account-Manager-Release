@@ -40,7 +40,7 @@ class TestUrlClassification:
             ),
             (
                 "https://login.live.com/identity/confirm?ru=1",
-                MicrosoftUrlCategory.ACCOUNT_RESTRICTED,
+                MicrosoftUrlCategory.STEP_UP_CHALLENGE,
             ),
             ("https://login.live.com/abuse", MicrosoftUrlCategory.ACCOUNT_RESTRICTED),
             (

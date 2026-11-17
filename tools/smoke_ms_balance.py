@@ -4,9 +4,13 @@ import argparse
 import asyncio
 import getpass
 import os
+import ssl
 from pathlib import Path
 
+from xbox_manager.core.dto import MailAccountCredential
 from xbox_manager.core.entities import Account
+from xbox_manager.infrastructure.mail.imap_client import ImapClient
+from xbox_manager.infrastructure.mail.imap_otp_provider import ImapOtpProvider
 from xbox_manager.infrastructure.microsoft import (
     CurlCffiTransport,
     JitterPolicy,
@@ -35,6 +39,13 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="Use Patchright harvester if no session is loaded",
     )
+    parser.add_argument("--recovery-email", default=os.environ.get("RECOVERY_EMAIL"))
+    parser.add_argument("--recovery-password", default=os.environ.get("RECOVERY_PASSWORD"))
+    parser.add_argument("--mail-host", default=None)
+    parser.add_argument("--mail-port", type=int, default=993)
+    parser.add_argument(
+        "--orders", "--history", action="store_true", help="Fetch and print order history"
+    )
     return parser.parse_args()
 
 
@@ -51,9 +62,41 @@ async def run() -> int:
         password = arguments.password or getpass.getpass("Microsoft password: ")
         account.encrypted_password_blob = store.encrypt(password.encode("utf-8"))
     transport = CurlCffiTransport()
-    harvester = (
-        PatchrightSessionHarvester(headless=not arguments.headed) if arguments.harvest else None
-    )
+
+    otp_credential: MailAccountCredential | None = None
+    otp_provider: ImapOtpProvider | None = None
+    if arguments.recovery_email and arguments.recovery_password:
+        otp_credential = MailAccountCredential(
+            account_id=account.id or 1,
+            mailbox_address=arguments.recovery_email,
+            password=arguments.recovery_password,
+        )
+        domain = arguments.recovery_email.rpartition("@")[2].strip().lower()
+        target_host = arguments.mail_host or f"mail.{domain}"
+        target_port = arguments.mail_port
+
+        def _client_factory(host: str, port: int, timeout: float) -> ImapClient:
+            ssl_ctx = ssl.create_default_context()
+            ssl_ctx.check_hostname = False
+            ssl_ctx.verify_mode = ssl.CERT_NONE
+            return ImapClient(
+                host=target_host or host,
+                port=target_port or port,
+                timeout=timeout,
+                ssl_context=ssl_ctx,
+            )
+
+        otp_provider = ImapOtpProvider(client_factory=_client_factory)
+
+    harvester_kwargs: dict[str, object] = {"headless": not arguments.headed}
+    if arguments.recovery_email:
+        harvester_kwargs["recovery_email"] = arguments.recovery_email
+    if otp_credential is not None:
+        harvester_kwargs["otp_credential"] = otp_credential
+    if otp_provider is not None:
+        harvester_kwargs["otp_provider"] = otp_provider
+
+    harvester = PatchrightSessionHarvester(**harvester_kwargs) if arguments.harvest else None
     adapter: MicrosoftBalanceAdapter | None = None
     try:
         adapter = MicrosoftBalanceAdapter(
@@ -71,6 +114,9 @@ async def run() -> int:
                 account.encrypted_secret_blob = store.encrypt(session_data.serialize())
         if arguments.save_session and account.encrypted_secret_blob is not None:
             arguments.save_session.write_bytes(account.encrypted_secret_blob)
+        orders = []
+        if arguments.orders:
+            orders = await adapter.fetch_order_history(account)
         print(f"Account: {mask_email(email)}")
         print(f"Name: {account.display_name or 'unknown'}")
         print(f"Country: {account.country or 'unknown'}")
@@ -79,6 +125,21 @@ async def run() -> int:
         else:
             currency_display = f" {currency}" if currency else ""
             print(f"Stored value: {amount:.2f}{currency_display}")
+        if arguments.orders:
+            print(f"[ORDERS] Total Orders Found: {len(orders)}")
+            for idx, order in enumerate(orders, start=1):
+                items = (
+                    ", ".join(
+                        f"{it.description} ({it.classified_type.name})" for it in order.line_items
+                    )
+                    if order.line_items
+                    else order.description
+                )
+                print(
+                    f"  {idx}. Date: {order.ordered_date.isoformat()} | "
+                    f"Amount: {order.amount:.2f} {order.currency} | "
+                    f"State: {order.order_state.name} | Items: {items}"
+                )
         flow_audit = getattr(adapter, "flow_audit", None)
         fast_path = "YES" if flow_audit and flow_audit.fast_path_auth else "NO"
         if flow_audit and flow_audit.jwt_profile_extracted:

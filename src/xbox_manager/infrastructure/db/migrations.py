@@ -10,7 +10,40 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 4
+TARGET_SCHEMA_VERSION = 7
+
+MAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS mail_server_configs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        domain TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        mail_host TEXT NOT NULL,
+        port INTEGER NOT NULL DEFAULT 993 CHECK (port BETWEEN 1 AND 65535),
+        use_ssl INTEGER NOT NULL DEFAULT 1 CHECK (use_ssl = 1),
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS account_mail_credentials (
+        account_id INTEGER PRIMARY KEY,
+        mailbox_address TEXT NOT NULL COLLATE NOCASE,
+        encrypted_mail_password_blob BLOB NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        CONSTRAINT fk_mail_credentials_account_id FOREIGN KEY (account_id)
+            REFERENCES accounts(id) ON DELETE CASCADE
+    );
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_mail_server_configs_domain
+    ON mail_server_configs(domain);
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_account_mail_credentials_mailbox
+    ON account_mail_credentials(mailbox_address);
+    """,
+)
 
 
 def get_schema_version(conn: sqlite3.Connection) -> int:
@@ -179,7 +212,7 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             )
             cursor.execute("DROP TABLE sync_batches;")
             cursor.execute("ALTER TABLE sync_batches_v4 RENAME TO sync_batches;")
-            cursor.execute(f"PRAGMA user_version = {TARGET_SCHEMA_VERSION};")
+            cursor.execute("PRAGMA user_version = 4;")
             conn.commit()
         except sqlite3.Error as exc:
             with contextlib.suppress(sqlite3.Error):
@@ -190,4 +223,97 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             ) from exc
         finally:
             cursor.execute("PRAGMA foreign_keys = ON;")
+            cursor.close()
+
+    if get_schema_version(conn) == 4:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS order_history (
+                    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id              INTEGER NOT NULL,
+                    order_id                TEXT NOT NULL,
+                    ordered_date            TEXT NOT NULL,
+                    description             TEXT NOT NULL,
+                    amount                  REAL NOT NULL,
+                    currency                TEXT NOT NULL,
+                    order_state             TEXT NOT NULL,
+                    transaction_status      INTEGER NOT NULL DEFAULT 0,
+                    piid                    TEXT NULL,
+                    user_id                 TEXT NULL,
+                    email                   TEXT NULL,
+                    country                 TEXT NULL,
+                    line_items_json         TEXT NULL,
+                    synced_at               TEXT NOT NULL DEFAULT (
+                        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                    ),
+                    CONSTRAINT uq_order_history_account_order UNIQUE (account_id, order_id),
+                    CONSTRAINT fk_order_history_account_id FOREIGN KEY (account_id)
+                        REFERENCES accounts(id) ON DELETE CASCADE
+                );
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_order_history_account_id
+                ON order_history(account_id);
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_order_history_ordered_date
+                ON order_history(ordered_date DESC);
+                """
+            )
+            cursor.execute("PRAGMA user_version = 5;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 4 to version 5",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 5:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            for statement in MAIL_SCHEMA_STATEMENTS:
+                cursor.execute(statement)
+            cursor.execute("PRAGMA user_version = 6;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 5 to version 6",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 6:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            columns = get_account_columns(conn)
+            if "last_error_code" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_code TEXT NULL;")
+            if "last_error_message" not in columns:
+                cursor.execute("ALTER TABLE accounts ADD COLUMN last_error_message TEXT NULL;")
+            cursor.execute("PRAGMA user_version = 7;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 6 to version 7",
+                safe_details=str(exc),
+            ) from exc
+        finally:
             cursor.close()

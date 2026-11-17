@@ -1,7 +1,5 @@
 """Main account management window and its dialogs."""
 
-from collections.abc import Iterable
-from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, override
 
@@ -27,6 +25,7 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -44,7 +43,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QStyle,
     QStyledItemDelegate,
-    QStyleOptionButton,
     QStyleOptionViewItem,
     QTableView,
     QVBoxLayout,
@@ -58,10 +56,16 @@ from xbox_manager.core.exceptions import (
     AccountLimitExceededError,
     ValidationError,
 )
+from xbox_manager.core.protocols import (
+    MailServerConfigUseCaseProtocol,
+    OrderHistoryUseCaseProtocol,
+)
 from xbox_manager.core.value_objects import AccountSortField, ViewState
 from xbox_manager.services.account_service import AccountService
 from xbox_manager.services.balance_check_service import BalanceCheckService
 from xbox_manager.ui.viewmodels.account_view_model import AccountViewModel
+from xbox_manager.ui.views.mail_server_config_dialog import MailServerConfigDialog
+from xbox_manager.ui.views.order_history_dialog import OrderHistoryDialog
 from xbox_manager.ui.workers.balance_check_worker import BalanceCheckWorker
 
 STYLE = """
@@ -95,9 +99,12 @@ QPushButton#teal {
     background: #0e9384; border-color: #0e9384; color: #ffffff;
     font-weight: 600;
 }
-QPushButton#secondary {
+QPushButton#secondary, QPushButton#copy_action_button {
     background: #ffffff; border-color: #d0d5dd; color: #344054;
     font-weight: 600;
+}
+QPushButton#copy_action_button {
+    padding: 0px; font-size: 14px;
 }
 QPushButton:hover { border-color: #98a2b3; background: #f9fafb; }
 QPushButton#primary:hover { background: #004eeb; border-color: #004eeb; }
@@ -133,31 +140,74 @@ QDialog { background: #ffffff; }
 """
 
 
+def _make_field_with_copy(
+    line_edit: QLineEdit, placeholder: str = "", tooltip: str = ""
+) -> QWidget:
+    if placeholder:
+        line_edit.setPlaceholderText(placeholder)
+    if tooltip:
+        line_edit.setToolTip(tooltip)
+    container = QWidget()
+    layout = QHBoxLayout(container)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(6)
+    layout.addWidget(line_edit, 1)
+    copy_button = QPushButton("📋")
+    copy_button.setObjectName("copy_action_button")
+    copy_button.setToolTip("Sao chép vào clipboard")
+    copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+    copy_button.setFixedSize(36, 32)
+    copy_button.clicked.connect(lambda: QApplication.clipboard().setText(line_edit.text()))
+    layout.addWidget(copy_button)
+    return container
+
+
 class AccountDialog(QDialog):
     """Validated account editor."""
 
     def __init__(self, parent: QWidget | None = None, title: str = "Thêm tài khoản") -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(560)
+        self.resize(580, 290)
         self.identifier = QLineEdit()
-        self.display_name = QLineEdit()
+        self.identifier.setMinimumWidth(320)
         self.password = QLineEdit()
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.recovery_email = QLineEdit()
+        self.recovery_password = QLineEdit()
+        self.recovery_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.display_name = QLineEdit()
+
         self.identifier.setPlaceholderText("name@example.com")
         self.identifier.setToolTip("Địa chỉ email bắt buộc để định danh tài khoản")
         self.display_name.setPlaceholderText("Tên hiển thị (không bắt buộc)")
-        self.password.setPlaceholderText(
-            "Để trống để giữ mật khẩu đã lưu"
-            if title.startswith("Sửa")
-            else "Nhập mật khẩu tài khoản"
-        )
+        self.password.setPlaceholderText("Mật khẩu tài khoản Microsoft")
+        self.recovery_email.setPlaceholderText("recovery@example.com")
+        self.recovery_password.setPlaceholderText("Mật khẩu hòm thư khôi phục")
+
         email_label = QLabel('Email <span style="color: #d92d20;">*</span>')
         email_label.setToolTip("Địa chỉ email bắt buộc để định danh tài khoản")
         form = QFormLayout(self)
         form.setContentsMargins(24, 20, 24, 20)
-        form.addRow(email_label, self.identifier)
-        form.addRow("Mật khẩu", self.password)
+        form.addRow(
+            email_label,
+            _make_field_with_copy(
+                self.identifier, "name@example.com", "Địa chỉ email bắt buộc để định danh tài khoản"
+            ),
+        )
+        form.addRow(
+            "Mật khẩu Microsoft",
+            _make_field_with_copy(self.password, "Mật khẩu Microsoft"),
+        )
+        form.addRow(
+            "Mail khôi phục",
+            _make_field_with_copy(self.recovery_email, "recovery@example.com"),
+        )
+        form.addRow(
+            "Mật khẩu Mail Recovery",
+            _make_field_with_copy(self.recovery_password, "Mật khẩu Mail khôi phục"),
+        )
         form.addRow("Tên hiển thị", self.display_name)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save
@@ -189,6 +239,27 @@ class AccountDialog(QDialog):
             QMessageBox.warning(self, "Mật khẩu không hợp lệ", "Mật khẩu vượt quá 1024 ký tự.")
             self.password.setFocus()
             return
+        recovery_email = self.recovery_email.text().strip()
+        if recovery_email:
+            r_local, r_sep, r_domain = recovery_email.partition("@")
+            if (
+                r_sep != "@"
+                or not r_local
+                or not r_domain
+                or any(character.isspace() for character in recovery_email)
+                or len(recovery_email) > 320
+            ):
+                QMessageBox.warning(
+                    self, "Mail khôi phục không hợp lệ", "Nhập địa chỉ mail khôi phục hợp lệ."
+                )
+                self.recovery_email.setFocus()
+                return
+        if self.recovery_password.text() and len(self.recovery_password.text()) > 1024:
+            QMessageBox.warning(
+                self, "Mật khẩu mail không hợp lệ", "Mật khẩu mail khôi phục vượt quá 1024 ký tự."
+            )
+            self.recovery_password.setFocus()
+            return
         self.accept()
 
 
@@ -207,6 +278,27 @@ class BulkImportDialog(QDialog):
         self.file_button = QPushButton("Chọn tệp .txt hoặc .csv")
         self.file_button.setToolTip("Chọn tệp có định dạng email:mật khẩu, mỗi tài khoản một dòng")
         self.file_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        delimiter_layout = QHBoxLayout()
+        delimiter_label = QLabel("Dấu phân cách:")
+        self.delimiter_combo = QComboBox()
+        self.delimiter_combo.addItems(
+            (
+                "Dấu phẩy (,)",
+                "Dấu chấm phẩy (;)",
+                "Dấu gạch đứng (|)",
+                "Tab",
+                "4 dấu gạch ngang (----)",
+                "Dấu gạch chéo (/)",
+                "Dấu hai chấm (:)",
+            )
+        )
+        self.delimiter_combo.setCurrentIndex(-1)
+        self.delimiter_combo.setPlaceholderText("Tự động (khoảng trắng)")
+        self.delimiter_combo.setToolTip("Chọn ký tự phân cách giữa các trường dữ liệu")
+        self.delimiter_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        delimiter_layout.addWidget(delimiter_label)
+        delimiter_layout.addWidget(self.delimiter_combo)
+        delimiter_layout.addStretch()
         self.result_label = QLabel("")
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
@@ -216,13 +308,26 @@ class BulkImportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         for button in buttons.buttons():
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+        delimiter_layout.addWidget(buttons)
         layout.addWidget(self.file_button)
         layout.addWidget(self.text, 1)
         layout.addWidget(self.result_label)
-        layout.addWidget(buttons)
+        layout.addLayout(delimiter_layout)
 
     def lines(self) -> list[str]:
         return self.text.toPlainText().splitlines()
+
+    def selected_delimiter(self) -> str | None:
+        mapping = {
+            0: ",",
+            1: ";",
+            2: "|",
+            3: "\t",
+            4: "----",
+            5: "/",
+            6: ":",
+        }
+        return mapping.get(self.delimiter_combo.currentIndex())
 
     def _choose_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -242,11 +347,13 @@ class ActionItemDelegate(QStyledItemDelegate):
     action_triggered = Signal(int, str)
     ACTIONS = (
         ("Số dư", "check", "Kiểm tra số dư tài khoản", "#067647"),
+        ("Lịch sử", "history", "Xem lịch sử đơn hàng", "#7f56d9"),
         ("Sửa", "edit", "Sửa thông tin tài khoản", "#3538cd"),
         ("Xóa", "delete", "Xóa tài khoản", "#dc2626"),
     )
     NORMAL_COLORS: ClassVar[tuple[QColor, ...]] = (
         QColor("#067647"),
+        QColor("#7f56d9"),
         QColor("#3538cd"),
         QColor("#dc2626"),
     )
@@ -254,9 +361,11 @@ class ActionItemDelegate(QStyledItemDelegate):
         QBrush(NORMAL_COLORS[0]),
         QBrush(NORMAL_COLORS[1]),
         QBrush(NORMAL_COLORS[2]),
+        QBrush(NORMAL_COLORS[3]),
     )
     HOVER_COLORS: ClassVar[tuple[QColor, ...]] = (
         QColor("#1849a9"),
+        QColor("#6941c6"),
         QColor("#292b9f"),
         QColor("#b91c1c"),
     )
@@ -264,6 +373,7 @@ class ActionItemDelegate(QStyledItemDelegate):
         QBrush(HOVER_COLORS[0]),
         QBrush(HOVER_COLORS[1]),
         QBrush(HOVER_COLORS[2]),
+        QBrush(HOVER_COLORS[3]),
     )
     PRESSED_COLOR: ClassVar[QColor] = QColor("#101828")
     PRESSED_BRUSH: ClassVar[QBrush] = QBrush(PRESSED_COLOR)
@@ -284,12 +394,13 @@ class ActionItemDelegate(QStyledItemDelegate):
             self._cached_font_metrics = QFontMetrics(self._font)
         return self._cached_font_metrics
 
-    @staticmethod
-    def _button_rects(rect: QRect) -> list[QRect]:
+    @classmethod
+    def _button_rects(cls, rect: QRect) -> list[QRect]:
         gap = 4
-        margin = 5
-        available = max(0, rect.width() - margin * 2 - gap * 2)
-        width = available // 3
+        margin = 4
+        count = len(cls.ACTIONS)
+        available = max(0, rect.width() - margin * 2 - gap * (count - 1))
+        width = available // count
         return [
             QRect(
                 rect.x() + margin + position * (width + gap),
@@ -297,7 +408,7 @@ class ActionItemDelegate(QStyledItemDelegate):
                 width,
                 rect.height() - 14,
             )
-            for position in range(3)
+            for position in range(count)
         ]
 
     @override
@@ -392,6 +503,62 @@ class ActionItemDelegate(QStyledItemDelegate):
         return False
 
 
+class CheckBoxItemDelegate(QStyledItemDelegate):
+    """Custom painter for column 0 checkbox with crisp modern vector checkmarks."""
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Vẽ nền hàng khi hover hoặc selected
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, QColor("#dbeafe"))
+        elif option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(option.rect, QColor("#f9fafb"))
+        else:
+            painter.fillRect(option.rect, QColor("#ffffff"))
+
+        # Xác định trạng thái check
+        state = index.data(Qt.ItemDataRole.CheckStateRole)
+        is_checked = state == Qt.CheckState.Checked or state == 2
+
+        # Tọa độ hộp checkbox (18x18px) căn giữa ô
+        box_size = 18
+        box_x = option.rect.center().x() - box_size // 2
+        box_y = option.rect.center().y() - box_size // 2
+        box_rect = QRect(box_x, box_y, box_size, box_size)
+
+        if is_checked:
+            # Checkbox được chọn: Nền xanh dương #155eef, viền xanh
+            painter.setPen(QPen(QColor("#155eef"), 1.5))
+            painter.setBrush(QColor("#155eef"))
+            painter.drawRoundedRect(box_rect, 4, 4)
+
+            # Vẽ dấu tick trắng sắc nét
+            tick_pen = QPen(QColor("#ffffff"), 2.2)
+            tick_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            tick_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(tick_pen)
+
+            p1 = QPoint(box_x + 4, box_y + 9)
+            p2 = QPoint(box_x + 7, box_y + 13)
+            p3 = QPoint(box_x + 14, box_y + 5)
+            painter.drawLine(p1, p2)
+            painter.drawLine(p2, p3)
+        else:
+            # Checkbox chưa chọn: Nền trắng, viền xám rõ ràng #98a2b3
+            painter.setPen(QPen(QColor("#98a2b3"), 1.5))
+            painter.setBrush(QColor("#ffffff"))
+            painter.drawRoundedRect(box_rect, 4, 4)
+
+        painter.restore()
+
+
 class SelectAllHeader(QHeaderView):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -401,22 +568,59 @@ class SelectAllHeader(QHeaderView):
 
     @override
     def paintSection(self, painter: QPainter, rect: QRect, logical_index: int) -> None:
-        super().paintSection(painter, rect, logical_index)
-        if logical_index != 0 or self.model() is None:
+        if logical_index != 0:
+            super().paintSection(painter, rect, logical_index)
             return
-        state = self.model().headerData(
-            0, Qt.Orientation.Horizontal, Qt.ItemDataRole.CheckStateRole
-        )
-        option = QStyleOptionButton()
-        option.rect = QRect(rect.center().x() - 8, rect.center().y() - 8, 16, 16)
-        option.state = QStyle.StateFlag.State_Enabled
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Vẽ nền header chuẩn phẳng sạch sẽ
+        painter.fillRect(rect, QColor("#f9fafb"))
+        painter.setPen(QPen(QColor("#eaecf0"), 1))
+        painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+
+        state = None
+        if self.model() is not None:
+            state = self.model().headerData(
+                0, Qt.Orientation.Horizontal, Qt.ItemDataRole.CheckStateRole
+            )
+
+        box_size = 18
+        box_x = rect.center().x() - box_size // 2
+        box_y = rect.center().y() - box_size // 2
+        box_rect = QRect(box_x, box_y, box_size, box_size)
+
         if state == Qt.CheckState.Checked:
-            option.state |= QStyle.StateFlag.State_On
+            painter.setPen(QPen(QColor("#155eef"), 1.5))
+            painter.setBrush(QColor("#155eef"))
+            painter.drawRoundedRect(box_rect, 4, 4)
+
+            tick_pen = QPen(QColor("#ffffff"), 2.2)
+            tick_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            tick_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(tick_pen)
+
+            p1 = QPoint(box_x + 4, box_y + 9)
+            p2 = QPoint(box_x + 7, box_y + 13)
+            p3 = QPoint(box_x + 14, box_y + 5)
+            painter.drawLine(p1, p2)
+            painter.drawLine(p2, p3)
         elif state == Qt.CheckState.PartiallyChecked:
-            option.state |= QStyle.StateFlag.State_NoChange
+            painter.setPen(QPen(QColor("#155eef"), 1.5))
+            painter.setBrush(QColor("#155eef"))
+            painter.drawRoundedRect(box_rect, 4, 4)
+
+            line_pen = QPen(QColor("#ffffff"), 2.4)
+            line_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(line_pen)
+            painter.drawLine(box_x + 4, box_y + 9, box_x + 14, box_y + 9)
         else:
-            option.state |= QStyle.StateFlag.State_Off
-        self.style().drawControl(QStyle.ControlElement.CE_CheckBox, option, painter, self)
+            painter.setPen(QPen(QColor("#98a2b3"), 1.5))
+            painter.setBrush(QColor("#ffffff"))
+            painter.drawRoundedRect(box_rect, 4, 4)
+
+        painter.restore()
 
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -448,6 +652,8 @@ class AccountWindow(QMainWindow):
         service: AccountService | None = None,
         parent: QWidget | None = None,
         balance_check_service: BalanceCheckService | None = None,
+        order_history_service: OrderHistoryUseCaseProtocol | None = None,
+        mail_config_service: MailServerConfigUseCaseProtocol | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Quản lý tài khoản")
@@ -456,9 +662,13 @@ class AccountWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self._service = service
         self._balance_service = balance_check_service
+        self._order_history_service = order_history_service
+        self._mail_config_service = mail_config_service
         self.view_model = AccountViewModel(service)
         self._pressed_check_state: tuple[int, bool] | None = None
         self._checking_account_ids: set[int] = set()
+        self._pending_balance_ids: list[int] = []
+        self._active_worker: BalanceCheckWorker | None = None
         self._build_ui()
         self._connect_signals()
         self._load_countries()
@@ -503,8 +713,14 @@ class AccountWindow(QMainWindow):
         header.addStretch()
         self.add_button = QPushButton("+ Thêm")
         self.add_button.setObjectName("primary")
+        self.add_button.hide()
         self.import_button = QPushButton("Nhập hàng loạt")
         self.import_button.setObjectName("purple")
+        self.mail_config_button = QPushButton("⚙ Máy chủ Mail")
+        self.mail_config_button.setObjectName("purple")
+        self.mail_config_button.setToolTip("Quản lý cấu hình máy chủ IMAP dùng để đọc mã OTP 2FA")
+        self.mail_config_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mail_config_button.setVisible(self._mail_config_service is not None)
         self.bulk_delete_button = QPushButton("Xóa đã chọn")
         self.bulk_delete_button.setObjectName("danger")
         self.export_button = QPushButton("Xuất CSV")
@@ -514,6 +730,7 @@ class AccountWindow(QMainWindow):
         for button in (
             self.add_button,
             self.import_button,
+            self.mail_config_button,
             self.balance_button,
             self.bulk_delete_button,
             self.export_button,
@@ -531,18 +748,22 @@ class AccountWindow(QMainWindow):
         header_view.setMinimumSectionSize(40)
         header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         header_view.resizeSection(0, 40)
-        for column in (1, 2, 3, 4):
+        for column in (1, 2, 3, 4, 5):
             header_view.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
-        header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        header_view.resizeSection(5, 140)
         header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
-        header_view.resizeSection(6, 200)
+        header_view.resizeSection(6, 140)
+        header_view.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
+        header_view.resizeSection(7, 250)
         header_view.setStretchLastSection(False)
+        self.table.setColumnHidden(2, True)
+        self.table.setColumnHidden(3, True)
         self.table.setHorizontalScrollMode(QTableView.ScrollMode.ScrollPerPixel)
         self.table.viewport().setMouseTracking(True)
         self.table.setSortingEnabled(True)
+        self.checkbox_delegate = CheckBoxItemDelegate(self.table)
+        self.table.setItemDelegateForColumn(0, self.checkbox_delegate)
         self.action_delegate = ActionItemDelegate(self.table)
-        self.table.setItemDelegateForColumn(6, self.action_delegate)
+        self.table.setItemDelegateForColumn(7, self.action_delegate)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.status_label = QLabel("Sẵn sàng")
@@ -576,6 +797,7 @@ class AccountWindow(QMainWindow):
             self.reload_button,
             self.add_button,
             self.import_button,
+            self.mail_config_button,
             self.balance_button,
             self.bulk_delete_button,
             self.export_button,
@@ -612,6 +834,10 @@ class AccountWindow(QMainWindow):
         self.page_size.currentIndexChanged.connect(self._page_size_changed)
         self.add_button.clicked.connect(self._add_account)
         self.import_button.clicked.connect(self._import_accounts)
+        self.mail_config_button.clicked.connect(self._open_mail_config_dialog)
+        self.view_model.import_requested.connect(self.view_model.import_accounts)
+        self.view_model.import_finished.connect(self._handle_import_finished)
+        self.view_model.import_failed.connect(self._handle_import_failed)
         self.balance_button.clicked.connect(self._check_selected)
         self.bulk_delete_button.clicked.connect(self._delete_selected)
         self.export_button.clicked.connect(self._export)
@@ -718,10 +944,10 @@ class AccountWindow(QMainWindow):
     def _sort_changed(self, column: int, order: Qt.SortOrder) -> None:
         fields = {
             1: AccountSortField.IDENTIFIER,
-            2: AccountSortField.DISPLAY_NAME,
-            3: AccountSortField.COUNTRY,
-            4: AccountSortField.BALANCE_AMOUNT,
-            5: AccountSortField.LAST_SYNC_STATUS,
+            3: AccountSortField.DISPLAY_NAME,
+            4: AccountSortField.COUNTRY,
+            5: AccountSortField.BALANCE_AMOUNT,
+            6: AccountSortField.LAST_SYNC_STATUS,
         }
         field = fields.get(column)
         if field is not None:
@@ -743,13 +969,21 @@ class AccountWindow(QMainWindow):
         if self._service is None:
             return
         try:
-            self._service.create_account(
+            created = self._service.create_account(
                 AccountCreateDTO(
                     identifier=dialog.identifier.text(),
                     password=dialog.password.text() or None,
                     display_name=dialog.display_name.text() or None,
                 )
             )
+            rec_email = dialog.recovery_email.text().strip()
+            rec_pwd = dialog.recovery_password.text()
+            if rec_email and created.id is not None:
+                self._service.save_mailbox_credential(
+                    account_id=created.id,
+                    mailbox_address=rec_email,
+                    password=rec_pwd or None,
+                )
             self.view_model.refresh()
         except AccountDuplicateError:
             QMessageBox.warning(self, "Trùng lặp", "Email này đã tồn tại trong danh sách.")
@@ -767,17 +1001,69 @@ class AccountWindow(QMainWindow):
         dialog.identifier.setText(item.identifier)
         dialog.identifier.setReadOnly(True)
         dialog.display_name.setText(item.display_name or "")
+
+        initial_ms_pwd = ""
+        initial_rec_email = item.mailbox_address or ""
+        initial_rec_pwd = ""
+        try:
+            if self._service is not None:
+                initial_ms_pwd = self._service.get_account_password(item.id) or ""
+            if self._service is not None and self._service.mail_repository is not None:
+                initial_rec_pwd = self._service.get_mailbox_password(item.id) or ""
+                if not initial_rec_email:
+                    cred = self._service.get_mailbox_credential(item.id)
+                    if cred is not None:
+                        initial_rec_email = cred.mailbox_address
+        except Exception as error:
+            QMessageBox.warning(
+                self, "Lỗi giải mã", f"Không thể giải mã thông tin mật khẩu: {error}"
+            )
+        dialog.password.setText(initial_ms_pwd)
+        dialog.recovery_email.setText(initial_rec_email)
+        dialog.recovery_password.setText(initial_rec_pwd)
+
         if dialog.exec() != QDialog.DialogCode.Accepted or self._service is None:
             return
-        password = dialog.password.text()
-        self._service.update_by_identifier(
-            item.identifier,
-            AccountUpdateDTO(
-                display_name=dialog.display_name.text() or None,
-                password=password if password else UNSET,
-            ),
-        )
+
+        new_ms_pwd = dialog.password.text()
+        new_rec_email = dialog.recovery_email.text().strip()
+        new_rec_pwd = dialog.recovery_password.text()
+
+        pwd_update = UNSET
+        if new_ms_pwd != initial_ms_pwd:
+            pwd_update = new_ms_pwd if new_ms_pwd else None
+
+        try:
+            self._service.update_by_identifier(
+                item.identifier,
+                AccountUpdateDTO(
+                    display_name=dialog.display_name.text() or None,
+                    password=pwd_update,
+                ),
+            )
+
+            if self._service.mail_repository is not None:
+                if new_rec_email:
+                    if (new_rec_email != initial_rec_email) or (new_rec_pwd != initial_rec_pwd):
+                        self._service.save_mailbox_credential(
+                            account_id=item.id,
+                            mailbox_address=new_rec_email,
+                            password=new_rec_pwd or initial_rec_pwd or None,
+                        )
+                elif initial_rec_email and not new_rec_email:
+                    self._service.mail_repository.delete_credential(item.id)
+        except Exception as error:
+            QMessageBox.critical(
+                self, "Lỗi cập nhật", f"Không thể lưu thông tin tài khoản: {error}"
+            )
+
         self.view_model.refresh()
+
+    def _open_mail_config_dialog(self, _checked: bool = False) -> None:
+        if self._mail_config_service is None:
+            return
+        dialog = MailServerConfigDialog(self._mail_config_service, self)
+        dialog.exec()
 
     def _import_accounts(self) -> None:
         if self._service is None:
@@ -785,17 +1071,25 @@ class AccountWindow(QMainWindow):
         dialog = BulkImportDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        try:
-            inserted, duplicates, errors = self._service.import_credentials_bulk(dialog.lines())
-            details = "\n".join(errors[:20])
-            QMessageBox.information(
-                self,
-                "Kết quả nhập",
-                f"Thành công: {inserted}\nTrùng lặp: {duplicates}\nLỗi: {len(errors)}\n{details}",
-            )
-            self.view_model.refresh()
-        except AccountLimitExceededError as error:
-            QMessageBox.warning(self, "Đạt giới hạn", error.message)
+        self.status_label.setText("Đang nhập hàng loạt...")
+        self.view_model.import_requested.emit(dialog.lines(), dialog.selected_delimiter())
+
+    def _handle_import_finished(self, inserted: int, duplicates: int, errors: list[str]) -> None:
+        details = "\n".join(errors[:20])
+        QMessageBox.information(
+            self,
+            "Kết quả nhập",
+            f"Thành công: {inserted}\nTrùng lặp: {duplicates}\nLỗi: {len(errors)}\n{details}",
+        )
+        self.status_label.setText(f"Hoàn tất nhập: {inserted} thành công, {duplicates} trùng lặp")
+        self.view_model.refresh()
+
+    def _handle_import_failed(self, message: str) -> None:
+        self.status_label.setText(message)
+        if "giới hạn" in message.lower() or "limit" in message.lower():
+            QMessageBox.warning(self, "Đạt giới hạn", message)
+        else:
+            QMessageBox.critical(self, "Lỗi nhập tài khoản", message)
 
     def _check_selected(self) -> None:
         self._start_balance_check(sorted(self._effective_selected_ids()))
@@ -803,61 +1097,90 @@ class AccountWindow(QMainWindow):
     def _start_balance_check(self, account_ids: list[int]) -> None:
         if self._balance_service is None or not account_ids:
             return
+
         pending_ids = [
-            account_id for account_id in account_ids if account_id not in self._checking_account_ids
+            account_id
+            for account_id in dict.fromkeys(account_ids)
+            if account_id not in self._checking_account_ids
+            and account_id not in self._pending_balance_ids
         ]
         if not pending_ids:
             return
-        self._checking_account_ids.update(pending_ids)
-        self.progress.setValue(0)
-        self.progress.setMaximum(len(pending_ids))
-        self.status_label.setText(f"Kiểm tra 0 / {len(pending_ids)}")
-        self.view_model.model.mark_syncing(pending_ids)
-        worker = BalanceCheckWorker(self._balance_service, pending_ids)
-        worker.signals.batch_progress.connect(self._batch_progress_update)
-        worker.signals.progress.connect(
-            lambda current, total: self._progress_update(current, total)
-        )
-        batch_ids = frozenset(pending_ids)
-        worker.signals.finished.connect(partial(self._balance_finished, account_ids=batch_ids))
-        worker.signals.failed.connect(partial(self._balance_failed, account_ids=batch_ids))
-        from PySide6.QtCore import QThreadPool
 
-        QThreadPool.globalInstance().start(worker)
+        # A single dedicated worker runs at a time. New selections are queued
+        # locally and dispatched from the `finished` handler, never overlapped.
+        if self._active_worker is not None and self._active_worker.isRunning():
+            self.view_model.model.mark_syncing(pending_ids)
+            self._pending_balance_ids.extend(pending_ids)
+            self.status_label.setText(
+                f"Đang kiểm tra {len(self._checking_account_ids)} | "
+                f"Chờ: {len(self._pending_balance_ids)}"
+            )
+            return
+
+        self._launch_balance_worker(pending_ids)
+
+    def _launch_balance_worker(self, account_ids: list[int]) -> None:
+        if self._balance_service is None or not account_ids:
+            return
+
+        self.view_model.model.mark_syncing(account_ids)
+        self._checking_account_ids.update(account_ids)
+        self.progress.setMaximum(max(1, len(account_ids)))
+        self.progress.setValue(0)
+        self.status_label.setText(f"Đang chuẩn bị kiểm tra {len(account_ids)} tài khoản...")
+
+        worker = BalanceCheckWorker(
+            service=self._balance_service,
+            account_ids=account_ids,
+            concurrency=BalanceCheckWorker.DEFAULT_CONCURRENCY,
+            parent=self,
+        )
+        worker.signals.batch_progress.connect(self._batch_progress_update)
+        worker.signals.progress.connect(self._progress_update)
+        worker.signals.finished.connect(self._balance_finished)
+        worker.signals.failed.connect(self._balance_failed)
+        worker.finished.connect(worker.deleteLater)
+        self._active_worker = worker
+        worker.start()
 
     def _batch_progress_update(self, accounts: list[Account], current: int, total: int) -> None:
         self._checking_account_ids.difference_update(
             account.id for account in accounts if account.id is not None
         )
-        self.progress.setMaximum(max(1, total))
-        self.progress.setValue(current)
-        self.status_label.setText(f"Kiểm tra {current} / {total}")
         self.view_model.model.update_items_batch(accounts)
+        self._progress_update(current, total)
 
     def _progress_update(self, current: int, total: int) -> None:
         self.progress.setMaximum(max(1, total))
-        self.progress.setValue(current)
-        self.status_label.setText(f"Kiểm tra {current} / {total}")
+        self.progress.setValue(min(current, max(1, total)))
+        pending = len(self._pending_balance_ids)
+        suffix = f" | Chờ: {pending}" if pending else ""
+        self.status_label.setText(f"Đang kiểm tra: {current} / {total}{suffix}")
 
-    def _balance_finished(
-        self,
-        total: int,
-        success: int,
-        failed: int,
-        account_ids: Iterable[int] = (),
-    ) -> None:
-        self._checking_account_ids.difference_update(account_ids)
+    def _balance_finished(self, total: int, success: int, failed: int) -> None:
+        self._checking_account_ids.clear()
+        self.progress.setMaximum(max(1, total))
         self.progress.setValue(total)
-        self.status_label.setText(f"Hoàn tất: {success} thành công, {failed} lỗi")
+        self.status_label.setText(
+            f"Hoàn tất: {success} thành công, {failed} lỗi trên tổng số {total}"
+        )
+        self._active_worker = None
+        self._dispatch_pending_balance_checks()
 
-    def _balance_failed(
-        self,
-        message: str,
-        account_ids: Iterable[int] = (),
-    ) -> None:
-        self._checking_account_ids.difference_update(account_ids)
-        self.status_label.setText(message)
+    def _balance_failed(self, message: str) -> None:
+        self._checking_account_ids.clear()
+        self.status_label.setText(f"Lỗi phiên kiểm tra: {message}")
         self.view_model.refresh_current_page()
+        self._active_worker = None
+        self._dispatch_pending_balance_checks()
+
+    def _dispatch_pending_balance_checks(self) -> None:
+        if not self._pending_balance_ids:
+            return
+        next_ids = self._pending_balance_ids
+        self._pending_balance_ids = []
+        self._launch_balance_worker(next_ids)
 
     def _row_action(self, row: int, action: str) -> None:
         if action == "check":
@@ -865,10 +1188,25 @@ class AccountWindow(QMainWindow):
             if item.id in self._checking_account_ids or item.view_state == ViewState.SYNCING:
                 return
             self._start_balance_check([item.id])
+        elif action == "history":
+            self._show_order_history(row)
         elif action == "edit":
             self._edit_row(row)
         elif action == "delete":
             self._delete_rows([row])
+
+    def _show_order_history(self, row: int) -> None:
+        if self._order_history_service is None:
+            return
+        item = self.view_model.model.item_at(row)
+
+        dialog = OrderHistoryDialog(
+            account_id=item.id,
+            identifier=item.identifier,
+            order_service=self._order_history_service,
+            parent=self,
+        )
+        dialog.exec()
 
     def _context_menu(self, position: QPoint) -> None:
         index = self.table.indexAt(position)
@@ -878,6 +1216,7 @@ class AccountWindow(QMainWindow):
         item = self.view_model.model.item_at(row)
         menu = QMenu(self)
         check = menu.addAction("Kiểm tra số dư")
+        history = menu.addAction("Lịch sử đơn hàng")
         copy_email = menu.addAction("Sao chép email")
         copy_password = menu.addAction("Sao chép mật khẩu")
         edit = menu.addAction("Chỉnh sửa")
@@ -886,6 +1225,8 @@ class AccountWindow(QMainWindow):
         if chosen == check:
             if item.id not in self._checking_account_ids and item.view_state != ViewState.SYNCING:
                 self._start_balance_check([item.id])
+        elif chosen == history:
+            self._show_order_history(row)
         elif chosen == copy_email:
             from PySide6.QtWidgets import QApplication
 
@@ -907,20 +1248,43 @@ class AccountWindow(QMainWindow):
             return
         answer = QMessageBox.question(self, "Xóa tài khoản", f"Xóa {len(ids)} tài khoản đã chọn?")
         if answer == QMessageBox.StandardButton.Yes:
+            deleted_ids = set(ids)
             self._service.delete_accounts_bulk(sorted(ids))
+            self._forget_deleted_balance_ids(deleted_ids)
             self.view_model.model.clear_selection()
             self.view_model.refresh()
 
-    def _delete_rows(self, rows: list[int]) -> None:
-        if self._service is None:
+    def _forget_deleted_balance_ids(self, deleted_ids: set[int]) -> None:
+        if not deleted_ids:
             return
-        item = self.view_model.model.item_at(rows[0])
-        if (
-            QMessageBox.question(self, "Xóa tài khoản", f"Xóa {item.identifier}?")
-            == QMessageBox.StandardButton.Yes
-        ):
+        self._pending_balance_ids = [
+            account_id for account_id in self._pending_balance_ids if account_id not in deleted_ids
+        ]
+        self._checking_account_ids.difference_update(deleted_ids)
+
+    def _delete_rows(self, rows: list[int]) -> None:
+        if self._service is None or not rows:
+            return
+        if len(rows) == 1:
+            item = self.view_model.model.item_at(rows[0])
+            if (
+                QMessageBox.question(self, "Xóa tài khoản", f"Xóa {item.identifier}?")
+                != QMessageBox.StandardButton.Yes
+            ):
+                return
+            deleted_ids = {item.id}
             self._service.delete_account(item.id)
-            self.view_model.refresh()
+        else:
+            deleted_ids = {self.view_model.model.item_at(row).id for row in rows}
+            if (
+                QMessageBox.question(self, "Xóa tài khoản", f"Xóa {len(rows)} tài khoản đã chọn?")
+                != QMessageBox.StandardButton.Yes
+            ):
+                return
+            self._service.delete_accounts_bulk(sorted(deleted_ids))
+            self.view_model.model.clear_selection()
+        self._forget_deleted_balance_ids(deleted_ids)
+        self.view_model.refresh()
 
     def _export(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Xuất CSV", "accounts.csv", "CSV (*.csv)")
@@ -981,6 +1345,10 @@ class AccountWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if hasattr(self, "_search_timer") and self._search_timer.isActive():
             self._search_timer.stop()
+        worker = self._active_worker
+        if worker is not None and worker.isRunning():
+            worker.cancel()
+            worker.wait(3000)
         from PySide6.QtCore import QThreadPool
 
         QThreadPool.globalInstance().waitForDone(1000)

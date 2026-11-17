@@ -2,11 +2,13 @@
 
 import asyncio
 
+from xbox_manager.core.dto import OrderTransactionDTO
 from xbox_manager.core.entities import Account
 from xbox_manager.core.exceptions import AccessDeniedError, AuthenticationError
 from xbox_manager.core.value_objects import AuthState, BalanceSource, BatchStatus, SyncStatus
 from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
 from xbox_manager.services.balance_check_service import BalanceCheckService
+from xbox_manager.services.order_history_service import OrderHistoryService
 
 
 class StubBalanceSource:
@@ -21,6 +23,53 @@ class StubBalanceSource:
         account.country = "TR"
         account.display_name = "Xbox Player"
         return 10.75, "TRY", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
+
+
+def test_order_history_reuses_authenticated_session_without_second_login(in_memory_db) -> None:
+    """Balance write-through must feed order sync the same authenticated account.
+
+    A second database reload would discard the fresh session blob and force the
+    order source to log in (and request another OTP) all over again.
+    """
+    repository = SqliteAccountRepository(in_memory_db)
+    account = repository.create(Account(identifier="session@example.com"))
+    fresh_blob = b"fresh-session-from-balance-check"
+    seen_accounts: list[Account] = []
+    persisted_at_sync: list[bytes | None] = []
+
+    class SessionBalanceSource:
+        async def fetch_balance(
+            self, target: Account
+        ) -> tuple[float | None, str | None, BalanceSource]:
+            target.encrypted_secret_blob = fresh_blob
+            target.auth_state = AuthState.AUTHENTICATED
+            return 30.0, "USD", BalanceSource.REVERSE_MS_LOGIN_INTERNAL_API
+
+    class SessionOrderSource:
+        async def fetch_order_history(self, target: Account) -> list[OrderTransactionDTO]:
+            seen_accounts.append(target)
+            persisted = repository.get_by_id(target.id)
+            persisted_at_sync.append(persisted.encrypted_secret_blob if persisted else None)
+            return []
+
+    class NoReloadReader:
+        def get_by_id(self, _account_id: int) -> Account | None:
+            raise AssertionError("order sync must not reload the account from the database")
+
+    order_service = OrderHistoryService(repository, NoReloadReader(), SessionOrderSource())
+    service = BalanceCheckService(
+        repository,
+        SessionBalanceSource(),
+        order_history_service=order_service,
+    )
+
+    result = asyncio.run(service.check_account(account.id))
+
+    assert result.last_sync_status == SyncStatus.SUCCESS
+    assert result.balance_amount == 30.0
+    assert seen_accounts == [result]
+    assert seen_accounts[0].encrypted_secret_blob == fresh_blob
+    assert persisted_at_sync == [fresh_blob]
 
 
 def test_single_check_persists_balance_and_enrichment(in_memory_db) -> None:

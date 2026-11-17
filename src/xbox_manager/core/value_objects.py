@@ -63,6 +63,28 @@ class BalanceSource(StrEnum):
     REVERSE_MS_LOGIN_INTERNAL_API = "REVERSE_MS_LOGIN_INTERNAL_API"
 
 
+class OrderState(StrEnum):
+    """Order lifecycle state from Microsoft transactions."""
+
+    PURCHASED = "PURCHASED"
+    REFUNDED = "REFUNDED"
+    CANCELLED = "CANCELLED"
+    REDEEMED = "REDEEMED"
+    FAILED = "FAILED"
+    UNKNOWN = "UNKNOWN"
+
+
+class TransactionProductType(StrEnum):
+    """Product classification for order line items."""
+
+    ROBUX = "ROBUX"
+    GIFTCARD_REDEEM = "GIFTCARD_REDEEM"
+    GAME_PURCHASE = "GAME_PURCHASE"
+    SUBSCRIPTION = "SUBSCRIPTION"
+    CONSUMABLE_OTHER = "CONSUMABLE_OTHER"
+    UNKNOWN = "UNKNOWN"
+
+
 class ViewState(StrEnum):
     """Presentation view state mapped from account domain data (TechSpec §6)."""
 
@@ -72,6 +94,11 @@ class ViewState(StrEnum):
     STALE = "Stale"
     NEEDS_REAUTH = "NeedsReauth"
     ERROR = "Error"
+    REQUIRES_2FA = "Requires2FA"
+    OTP_TIMEOUT = "OtpTimeout"
+    IP_RATE_LIMITED = "IpRateLimited"
+    ACCOUNT_LOCKED = "AccountLocked"
+    INVALID_CREDENTIALS = "InvalidCredentials"
 
 
 def evaluate_view_state(
@@ -81,6 +108,7 @@ def evaluate_view_state(
     balance_updated_at: datetime | None,
     freshness_hours: int = 24,
     current_time: datetime | None = None,
+    last_error_code: str | None = None,
 ) -> ViewState:
     """Evaluate presentation view state based on business priority rules (TechSpec §6.1).
 
@@ -94,6 +122,20 @@ def evaluate_view_state(
     """
     if last_sync_status == SyncStatus.SYNCING:
         return ViewState.SYNCING
+
+    if last_sync_status == SyncStatus.FAILED:
+        failure_states = {
+            "IP_RATE_LIMITED": ViewState.IP_RATE_LIMITED,
+            "ACCOUNT_LOCKED": ViewState.ACCOUNT_LOCKED,
+            "REQUIRES_2FA": ViewState.REQUIRES_2FA,
+            "OTP_TIMEOUT": ViewState.OTP_TIMEOUT,
+            "INVALID_CREDENTIALS": ViewState.INVALID_CREDENTIALS,
+        }
+        if last_error_code in failure_states:
+            return failure_states[last_error_code]
+        if auth_state == AuthState.NEEDS_REAUTH:
+            return ViewState.NEEDS_REAUTH
+        return ViewState.ERROR
 
     if auth_state == AuthState.NEEDS_REAUTH:
         return ViewState.NEEDS_REAUTH

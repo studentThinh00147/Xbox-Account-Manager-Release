@@ -13,6 +13,14 @@ from xbox_manager.infrastructure.microsoft.harvester import (
     configure_browser_environment,
 )
 from xbox_manager.infrastructure.microsoft.jitter import JitterPolicy, JitterStage, apply_jitter
+from xbox_manager.infrastructure.microsoft.order_parser import (
+    ROBUX_CATALOG_MAP,
+    classify_line_item,
+    parse_order_date,
+    parse_order_transaction,
+    parse_payment_transactions_payload,
+    parse_payment_transactions_result,
+)
 from xbox_manager.infrastructure.microsoft.parser import (
     BalancedBraceParser,
     extract_fmhf_params,
@@ -40,6 +48,7 @@ from xbox_manager.infrastructure.microsoft.url_utils import (
 
 __all__ = [
     "ALLOWED_MICROSOFT_REDIRECT_HOSTS",
+    "ROBUX_CATALOG_MAP",
     "AccountCircuitBreaker",
     "BalancedBraceParser",
     "CaseInsensitiveDict",
@@ -58,11 +67,16 @@ __all__ = [
     "MicrosoftUrlClassifier",
     "PatchrightSessionHarvester",
     "apply_jitter",
+    "classify_line_item",
     "configure_browser_environment",
     "extract_fmhf_params",
     "extract_ppft_and_url_post",
     "extract_profile_from_jwt",
     "extract_server_data",
+    "parse_order_date",
+    "parse_order_transaction",
+    "parse_payment_transactions_payload",
+    "parse_payment_transactions_result",
     "parse_retry_after",
     "resolve_microsoft_redirect",
     "validate_microsoft_redirect_url",
