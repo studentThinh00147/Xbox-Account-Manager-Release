@@ -1762,3 +1762,53 @@ class TestAccountPasswordUseCases:
         page = service.search_accounts_page(AccountFilterDTO(display_name="Alice"))
         assert page.total == 1
         assert page.items[0].identifier == "u1@outlook.com"
+
+
+@pytest.mark.unit
+class TestManualInitialBalanceEdit:
+    """Initial balance can be supplied later, but only before first reconciliation."""
+
+    def _create(self, service: AccountService) -> Account:
+        return service.create_account(AccountCreateDTO(identifier="user@hotmail.com", password="pw"))
+
+    def test_set_initial_balance_while_pending(self, service: AccountService) -> None:
+        account = self._create(service)
+        assert account.initial_balance is None
+        assert account.id is not None
+
+        updated = service.update_account_info(account.id, AccountUpdateDTO(initial_balance=150.5))
+
+        assert updated.initial_balance == 150.5
+        assert updated.reconciliation_status == ReconciliationStatus.PENDING
+
+    def test_unset_initial_balance_is_left_untouched(self, service: AccountService) -> None:
+        account = service.create_account(
+            AccountCreateDTO(identifier="user@hotmail.com", password="pw", initial_balance=20)
+        )
+        assert account.id is not None
+
+        updated = service.update_account_info(account.id, AccountUpdateDTO(display_name="X"))
+
+        assert updated.initial_balance == 20
+
+    @pytest.mark.parametrize("value", [-1, float("nan"), float("inf"), "abc"])
+    def test_invalid_initial_balance_rejected(self, service: AccountService, value: object) -> None:
+        account = self._create(service)
+        assert account.id is not None
+        with pytest.raises(ValidationError):
+            service.update_account_info(account.id, AccountUpdateDTO(initial_balance=value))
+
+    def test_initial_balance_locked_after_reconciliation(
+        self, service: AccountService, repository: InMemoryAccountRepository
+    ) -> None:
+        account = service.create_account(
+            AccountCreateDTO(identifier="user@hotmail.com", password="pw", initial_balance=100)
+        )
+        assert account.id is not None
+        account.reconciliation_status = ReconciliationStatus.VERIFIED_MATCH
+        repository.update(account)
+
+        with pytest.raises(ValidationError):
+            service.update_account_info(account.id, AccountUpdateDTO(initial_balance=500))
+        # Re-submitting the same value is a no-op, not an error.
+        service.update_account_info(account.id, AccountUpdateDTO(initial_balance=100))

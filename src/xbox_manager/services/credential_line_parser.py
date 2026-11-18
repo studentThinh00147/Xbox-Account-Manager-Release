@@ -24,11 +24,16 @@ class ParsedCredentialLine:
 class CredentialLineParser:
     delimiters = (":", ",", "\t", ";", "|", "/", "----")
     _email_pattern = re.compile(
-        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
-        r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-        r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+        r"(?<![A-Za-z0-9._%+])[A-Za-z0-9._%+]+(?:-[A-Za-z0-9._%+]+)*@"
+        r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*"
+        r"(?:\.[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)+"
     )
     _recovery_domain = "hc0210.top"
+    # A balance candidate is a bare number bounded by whitespace, a supported
+    # delimiter (| , ; : / tab ----) or the line edges.
+    _balance_token_pattern = re.compile(
+        r"(?:^|(?<=[\s|;:/,])|(?<=----))(\d+(?:[.,]\d+)?)(?=$|[\s|;:/,]|----)"
+    )
 
     @staticmethod
     def normalize_delimiter(delimiter: str | None) -> str | None:
@@ -168,16 +173,6 @@ class CredentialLineParser:
         matches = list(self._email_pattern.finditer(line))
         if not matches:
             return None
-        balance_matches = list(
-            re.finditer(r"(?<!\S)\d+(?:[.,]\d+)?(?!\S)", line)
-        )
-        if len(balance_matches) != 1:
-            return None
-        try:
-            balance_amount = Decimal(balance_matches[0].group(0).replace(",", "."))
-        except InvalidOperation:
-            return None
-
         microsoft_match = next(
             (
                 match
@@ -196,29 +191,46 @@ class CredentialLineParser:
             ),
             None,
         )
-
-        passwords: dict[int, str] = {}
         selected_matches = [microsoft_match]
         if mailbox_match is not None:
             selected_matches.append(mailbox_match)
 
+        segments: dict[int, tuple[int, int]] = {}
         for selected_match in selected_matches:
             match_index = matches.index(selected_match)
             segment_end = (
                 matches[match_index + 1].start() if match_index + 1 < len(matches) else len(line)
             )
-            segment = line[selected_match.end() : segment_end]
-            password = self._remove_balance_token(segment, balance_matches[0].group(0))
-            passwords[id(selected_match)] = password
+            segments[id(selected_match)] = (selected_match.end(), segment_end)
 
-        microsoft_password = passwords[id(microsoft_match)]
+        # The balance is optional. Passwords may be purely numeric, so pick the
+        # last numeric token whose removal still leaves every password non-empty.
+        balance_amount: Decimal | None = None
+        balance_span: tuple[int, int] | None = None
+        for candidate in reversed(list(self._balance_token_pattern.finditer(line))):
+            span = (candidate.start(), candidate.end())
+            if all(
+                self._segment_password(line, seg, span) for seg in segments.values()
+            ):
+                try:
+                    balance_amount = Decimal(candidate.group(0).replace(",", "."))
+                except InvalidOperation:
+                    continue
+                balance_span = span
+                break
+
+        microsoft_password = self._segment_password(
+            line, segments[id(microsoft_match)], balance_span
+        )
         if not microsoft_password:
             return None
 
         mailbox_address = mailbox_password = None
         if mailbox_match is not None:
             mailbox_address = mailbox_match.group(0).lower()
-            mailbox_password = passwords[id(mailbox_match)]
+            mailbox_password = self._segment_password(
+                line, segments[id(mailbox_match)], balance_span
+            )
             if not mailbox_password:
                 return None
 
@@ -229,6 +241,16 @@ class CredentialLineParser:
             mailbox_password=mailbox_password,
             balance_amount=balance_amount,
         )
+
+    @classmethod
+    def _segment_password(
+        cls, line: str, segment: tuple[int, int], removed: tuple[int, int] | None
+    ) -> str:
+        start, end = segment
+        text = line[start:end]
+        if removed is not None and start <= removed[0] and removed[1] <= end:
+            text = line[start : removed[0]] + line[removed[1] : end]
+        return cls._trim_boundary_separators(text)
 
     @classmethod
     def _email_domain(cls, email: str) -> str:

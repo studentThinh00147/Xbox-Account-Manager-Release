@@ -5,7 +5,13 @@ import asyncio
 from xbox_manager.core.dto import OrderTransactionDTO
 from xbox_manager.core.entities import Account
 from xbox_manager.core.exceptions import AccessDeniedError, AuthenticationError
-from xbox_manager.core.value_objects import AuthState, BalanceSource, BatchStatus, SyncStatus
+from xbox_manager.core.value_objects import (
+    AuthState,
+    BalanceSource,
+    BatchStatus,
+    ReconciliationStatus,
+    SyncStatus,
+)
 from xbox_manager.infrastructure.db.sqlite_account_repo import SqliteAccountRepository
 from xbox_manager.services.balance_check_service import BalanceCheckService
 from xbox_manager.services.order_history_service import OrderHistoryService
@@ -178,3 +184,59 @@ def test_large_batch_persists_results_through_single_flush_per_chunk(in_memory_d
     assert batch.failed_count == 0
     assert batch.status == BatchStatus.COMPLETED
     assert all(repository.get_by_id(account.id).balance_amount == 10.75 for account in accounts)
+
+
+def _recheck_after_manual_initial_balance(
+    in_memory_db, initial_balance: float
+) -> tuple[ReconciliationStatus, SqliteAccountRepository, int]:
+    repository = SqliteAccountRepository(in_memory_db)
+    account = repository.create(Account(identifier="late@example.com"))
+    service = BalanceCheckService(repository, StubBalanceSource())
+
+    first = asyncio.run(service.check_account(account.id))
+    assert first.reconciliation_status == ReconciliationStatus.PENDING
+
+    stored = repository.get_by_id(account.id)
+    assert stored is not None
+    stored.initial_balance = initial_balance
+    repository.update(stored)
+
+    second = asyncio.run(service.check_account(account.id))
+    return second.reconciliation_status, repository, account.id
+
+
+def test_null_initial_balance_stays_pending_without_flagging(in_memory_db) -> None:
+    repository = SqliteAccountRepository(in_memory_db)
+    account = repository.create(Account(identifier="null@example.com"))
+    service = BalanceCheckService(repository, StubBalanceSource())
+
+    for _ in range(2):
+        result = asyncio.run(service.check_account(account.id))
+        assert result.reconciliation_status == ReconciliationStatus.PENDING
+
+
+def test_recheck_after_manual_initial_balance_verifies_match(in_memory_db) -> None:
+    status, _, _ = _recheck_after_manual_initial_balance(in_memory_db, 10.75)
+    assert status == ReconciliationStatus.VERIFIED_MATCH
+
+
+def test_recheck_after_manual_initial_balance_flags_shortfall(in_memory_db) -> None:
+    status, _, _ = _recheck_after_manual_initial_balance(in_memory_db, 50.0)
+    assert status == ReconciliationStatus.DISPUTED_DIFF
+
+
+def test_verified_account_is_not_reflagged_when_balance_drops(in_memory_db) -> None:
+    status, repository, account_id = _recheck_after_manual_initial_balance(in_memory_db, 10.75)
+    assert status == ReconciliationStatus.VERIFIED_MATCH
+
+    class LowerBalanceSource(StubBalanceSource):
+        async def fetch_balance(self, account):  # type: ignore[no-untyped-def]
+            _, currency, source = await super().fetch_balance(account)
+            return 1.0, currency, source
+
+    result = asyncio.run(
+        BalanceCheckService(repository, LowerBalanceSource()).check_account(account_id)
+    )
+
+    assert result.balance_amount == 1.0
+    assert result.reconciliation_status == ReconciliationStatus.VERIFIED_MATCH

@@ -1,5 +1,7 @@
 """Main account management window and its dialogs."""
 
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, ClassVar, override
 
@@ -170,6 +172,11 @@ def _make_field_with_copy(
     return container
 
 
+
+def _qdatetime_to_utc(value: QDateTime) -> datetime:
+    """Convert a Qt local-time value to an aware UTC datetime (UI boundary)."""
+    return value.toPython().astimezone(UTC)
+
 class ReconciliationResolutionDialog(QDialog):
     """Manual resolution dialog for disputed or leaked accounts."""
 
@@ -274,6 +281,12 @@ class AccountDialog(QDialog):
             "Thời điểm tài khoản được nhận từ người bán để đối soát và phát hiện gian lận"
         )
         self.received_at.setDateTime(QDateTime.currentDateTime())
+        self.initial_balance = QLineEdit()
+        self.initial_balance.setPlaceholderText("Chưa có (để trống nếu không đối soát)")
+        self.initial_balance.setToolTip(
+            "Số dư người bán cam kết khi giao tài khoản. Để trống thì tài khoản sẽ không được "
+            "đối soát; nhập số dư, lưu, rồi bấm 'Kiểm tra số dư' để đối soát."
+        )
 
         self.identifier.setPlaceholderText("name@example.com")
         self.identifier.setToolTip("Địa chỉ email bắt buộc để định danh tài khoản")
@@ -306,6 +319,7 @@ class AccountDialog(QDialog):
         )
         form.addRow("Tên hiển thị", self.display_name)
         form.addRow("Thời gian nhận", self.received_at)
+        form.addRow("Số dư khởi tạo", self.initial_balance)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save
         )
@@ -314,6 +328,23 @@ class AccountDialog(QDialog):
         for button in buttons.buttons():
             button.setCursor(Qt.CursorShape.PointingHandCursor)
         form.addRow(buttons)
+
+    def initial_balance_value(self) -> float | None:
+        """Return the typed initial balance, None when blank; raise ValueError if invalid."""
+        text = self.initial_balance.text().strip().replace(",", ".")
+        if not text:
+            return None
+        try:
+            value = Decimal(text)
+        except InvalidOperation as exc:
+            raise ValueError(text) from exc
+        if not value.is_finite() or value < 0:
+            raise ValueError(text)
+        return float(value)
+
+    def lock_initial_balance(self, reason: str) -> None:
+        self.initial_balance.setReadOnly(True)
+        self.initial_balance.setToolTip(reason)
 
     def _validate(self) -> None:
         identifier = self.identifier.text().strip()
@@ -356,6 +387,14 @@ class AccountDialog(QDialog):
                 self, "Mật khẩu mail không hợp lệ", "Mật khẩu mail khôi phục vượt quá 1024 ký tự."
             )
             self.recovery_password.setFocus()
+            return
+        try:
+            self.initial_balance_value()
+        except ValueError:
+            QMessageBox.warning(
+                self, "Số dư không hợp lệ", "Số dư khởi tạo phải là số không âm, ví dụ 150 hoặc 150.5."
+            )
+            self.initial_balance.setFocus()
             return
         if self.received_at.dateTime() > QDateTime.currentDateTime():
             QMessageBox.warning(
@@ -1091,7 +1130,8 @@ class AccountWindow(QMainWindow):
                     identifier=dialog.identifier.text(),
                     password=dialog.password.text() or None,
                     display_name=dialog.display_name.text() or None,
-                    received_at=dialog.received_at.dateTime().toPython(),
+                    received_at=_qdatetime_to_utc(dialog.received_at.dateTime()),
+                    initial_balance=dialog.initial_balance_value(),
                 )
             )
             rec_email = dialog.recovery_email.text().strip()
@@ -1122,6 +1162,14 @@ class AccountWindow(QMainWindow):
         if item.received_at is not None:
             dialog.received_at.setDateTime(QDateTime.fromSecsSinceEpoch(int(item.received_at.timestamp())))
 
+        initial_balance = item.initial_balance
+        if initial_balance is not None:
+            dialog.initial_balance.setText(f"{initial_balance:g}")
+        if item.reconciliation_status != ReconciliationStatus.PENDING:
+            dialog.lock_initial_balance(
+                "Đã đối soát nên số dư khởi tạo bị khóa để tránh cảnh báo sai khi khách chi tiêu."
+            )
+
         initial_ms_pwd = ""
         initial_rec_email = item.mailbox_address or ""
         initial_rec_pwd = ""
@@ -1149,7 +1197,7 @@ class AccountWindow(QMainWindow):
         new_ms_pwd = dialog.password.text()
         new_rec_email = dialog.recovery_email.text().strip()
         new_rec_pwd = dialog.recovery_password.text()
-        new_received_at = dialog.received_at.dateTime().toPython()
+        new_received_at = _qdatetime_to_utc(dialog.received_at.dateTime())
 
         pwd_update = UNSET
         if new_ms_pwd != initial_ms_pwd:
@@ -1159,6 +1207,11 @@ class AccountWindow(QMainWindow):
         if initial_received_at != new_received_at:
             received_at_update = new_received_at
 
+        new_initial_balance = dialog.initial_balance_value()
+        initial_balance_update = UNSET
+        if new_initial_balance != initial_balance:
+            initial_balance_update = new_initial_balance
+
         try:
             self._service.update_by_identifier(
                 item.identifier,
@@ -1166,8 +1219,13 @@ class AccountWindow(QMainWindow):
                     display_name=dialog.display_name.text() or None,
                     password=pwd_update,
                     received_at=received_at_update,
+                    initial_balance=initial_balance_update,
                 ),
             )
+            if initial_balance is None and new_initial_balance is not None:
+                self.status_label.setText(
+                    "Đã lưu số dư khởi tạo. Bấm 'Kiểm tra số dư' để đối soát tài khoản."
+                )
 
             if self._service.mail_repository is not None:
                 if new_rec_email:

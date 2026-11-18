@@ -112,6 +112,7 @@ class AccountUpdateDTO:
     note: str | Any | None = UNSET
     tags: str | Any | None = UNSET
     received_at: datetime | Any | None = UNSET
+    initial_balance: float | Any | None = UNSET
 
 
 @dataclass(slots=True, frozen=True)

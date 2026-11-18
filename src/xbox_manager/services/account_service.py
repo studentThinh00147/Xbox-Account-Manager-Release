@@ -1,7 +1,9 @@
 """Account management use cases and business validation."""
 
 import logging
+import math
 from datetime import UTC, datetime
+from typing import Any
 
 from xbox_manager.core.dto import (
     UNSET,
@@ -230,6 +232,10 @@ class AccountService:
         tags = existing.tags if dto.tags is UNSET else dto.tags
         received_at = existing.received_at if dto.received_at is UNSET else dto.received_at
         self._validate_fields(display_name, note, tags)
+        initial_balance_changed = False
+        if dto.initial_balance is not UNSET:
+            initial_balance = self._validate_initial_balance_update(existing, dto.initial_balance)
+            initial_balance_changed = initial_balance != existing.initial_balance
         password_blob = (
             self._encrypt_password(dto.password)
             if dto.password is not UNSET and dto.password is not None
@@ -240,11 +246,39 @@ class AccountService:
         if dto.password is not UNSET:
             self._repo.update_password_blob(account_id, password_blob)
         updated_account = self.get_account(account_id)
-        if dto.received_at is not UNSET:
-            updated_account.received_at = received_at
+        if dto.received_at is not UNSET or initial_balance_changed:
+            if dto.received_at is not UNSET:
+                updated_account.received_at = received_at
+            if initial_balance_changed:
+                updated_account.initial_balance = initial_balance
             self._repo.update(updated_account)
         self._logger.info("Updated account %s", mask_email(updated_account.identifier))
         return updated_account
+
+    @staticmethod
+    def _validate_initial_balance_update(existing: Account, value: Any) -> float | None:
+        """Validate a manual initial-balance edit.
+
+        Only accounts still awaiting their first reconciliation may change it; once
+        the status leaves PENDING the baseline is locked (prevents false positives).
+        """
+        if value is None:
+            normalized: float | None = None
+        else:
+            try:
+                normalized = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("Số dư khởi tạo không hợp lệ.") from exc
+            if not math.isfinite(normalized) or normalized < 0:
+                raise ValidationError("Số dư khởi tạo phải là số không âm.")
+        if (
+            normalized != existing.initial_balance
+            and existing.reconciliation_status != ReconciliationStatus.PENDING
+        ):
+            raise ValidationError(
+                "Không thể sửa số dư khởi tạo sau khi tài khoản đã được đối soát."
+            )
+        return normalized
 
     def update_by_identifier(self, identifier: str, dto: AccountUpdateDTO) -> Account:
         account = self.get_by_identifier(identifier)
