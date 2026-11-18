@@ -382,7 +382,8 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 cursor.execute(
                     "ALTER TABLE accounts ADD COLUMN reconciliation_resolution_reason TEXT NULL "
                     "CHECK (reconciliation_resolution_reason IS NULL OR "
-                    "reconciliation_resolution_reason IN ('SELLER_FRAUD', 'INTERNAL_LEAK', 'OTHER'));"
+                    "reconciliation_resolution_reason IN "
+                    "('SELLER_FRAUD', 'INTERNAL_LEAK', 'OTHER'));"
                 )
             if "reconciliation_resolved_by" not in columns:
                 cursor.execute(

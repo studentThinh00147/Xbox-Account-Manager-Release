@@ -51,7 +51,7 @@ class TestSqliteAccountRepository:
         assert by_ident.id == saved.id
 
     def test_search_and_filter_rows_preserves_received_at(
-        self, in_memory_db: sqlite3.Connection, sample_account_factory: Callable[..., Account]
+        self, in_memory_db: sqlite3.Connection
     ) -> None:
         repo = SqliteAccountRepository(in_memory_db)
         received_at = datetime(2025, 12, 14, 10, 15, tzinfo=UTC)

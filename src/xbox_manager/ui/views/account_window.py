@@ -1403,7 +1403,8 @@ class AccountWindow(QMainWindow):
             QMessageBox.information(
                 self,
                 "Không thể giải quyết",
-                "Chỉ tài khoản ở trạng thái Chênh lệch hoặc Rò rỉ nội bộ mới được đánh dấu giải quyết.",
+                "Chỉ tài khoản ở trạng thái Chênh lệch hoặc Rò rỉ nội bộ "
+                "mới được đánh dấu giải quyết.",
             )
             return
         dialog = ReconciliationResolutionDialog(item, self._service, self)

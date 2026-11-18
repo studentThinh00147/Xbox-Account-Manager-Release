@@ -178,12 +178,16 @@ class AccountTableModel(QAbstractTableModel):
             )
         if role == Qt.ItemDataRole.DisplayRole:
             return self._display_value(item, column)
-        if role == Qt.ItemDataRole.BackgroundRole and column != 0:
-            if item.reconciliation_status in {
+        if (
+            role == Qt.ItemDataRole.BackgroundRole
+            and column != 0
+            and item.reconciliation_status
+            in {
                 ReconciliationStatus.DISPUTED_DIFF,
                 ReconciliationStatus.INTERNAL_LEAK,
-            }:
-                return self.RECONCILIATION_BRUSHES[item.reconciliation_status]
+            }
+        ):
+            return self.RECONCILIATION_BRUSHES[item.reconciliation_status]
         if column == 7 and role == Qt.ItemDataRole.ForegroundRole:
             return self.STATE_QCOLORS[item.view_state]
         if column == 7 and role == Qt.ItemDataRole.DecorationRole:

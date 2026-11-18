@@ -206,7 +206,7 @@ def test_account_dialog_rejects_future_received_at(
     assert dialog.received_at.dateTime() <= dialog.received_at.maximumDateTime()
 
     monkeypatch.setattr(
-        "xbox_manager.ui.views.account_window.QMessageBox.warning", lambda *args, **kwargs: None
+        "xbox_manager.ui.views.account_window.QMessageBox.warning", lambda *_, **__: None
     )
     dialog._validate()
 

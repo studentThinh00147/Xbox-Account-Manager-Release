@@ -162,7 +162,8 @@ class AccountService:
             ReconciliationStatus.INTERNAL_LEAK,
         }:
             raise ValidationError(
-                "Chỉ được đánh dấu giải quyết khi tài khoản đang ở trạng thái chênh lệch hoặc rò rỉ nội bộ."
+                "Chỉ được đánh dấu giải quyết khi tài khoản đang ở trạng thái "
+                "chênh lệch hoặc rò rỉ nội bộ."
             )
 
         if isinstance(reason, str):
