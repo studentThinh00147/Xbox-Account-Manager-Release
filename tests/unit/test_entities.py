@@ -180,6 +180,7 @@ class TestAccountPasswordDTOs:
             "identifier",
             "password",
             "initial_balance",
+            "received_at",
             "display_name",
             "note",
             "tags",
@@ -436,7 +437,7 @@ class TestAccountSortField:
     def test_sort_field_is_string_enum(self) -> None:
         assert isinstance(AccountSortField.ID, str)
         assert str(AccountSortField.ID) == "id"
-        assert len(set(AccountSortField)) == 9
+        assert len(set(AccountSortField)) == 11
 
 
 @pytest.mark.unit

@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, ClassVar, override
+from typing import Any, ClassVar, cast, override
 
 from PySide6.QtCore import (
     QDateTime,
@@ -174,7 +174,8 @@ def _make_field_with_copy(
 
 def _qdatetime_to_utc(value: QDateTime) -> datetime:
     """Convert a Qt local-time value to an aware UTC datetime (UI boundary)."""
-    return value.toPython().astimezone(UTC)
+    local_value = cast("datetime", value.toPython())
+    return local_value.astimezone(UTC)
 
 
 class ReconciliationResolutionDialog(QDialog):

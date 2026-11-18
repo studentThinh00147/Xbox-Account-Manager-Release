@@ -424,9 +424,7 @@ class AccountTableModel(QAbstractTableModel):
             return "Chênh lệch: cần xác minh thêm với số dư nhập."
         if status == ReconciliationStatus.INTERNAL_LEAK:
             return "Rò rỉ nội bộ: có dấu hiệu tiêu tốn bất thường."
-        if status == ReconciliationStatus.RESOLVED:
-            return "Đã giải quyết và đóng đối soát."
-        return "Không có thông tin đối soát."
+        return "Đã giải quyết và đóng đối soát."
 
     @staticmethod
     def _display_value(item: AccountListItemDTO, column: int) -> str:

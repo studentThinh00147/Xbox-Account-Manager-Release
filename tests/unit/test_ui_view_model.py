@@ -218,12 +218,11 @@ def test_window_columns_follow_fixed_and_stretch_policy(qtbot: QtBot) -> None:
 
     assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Fixed
     assert header.sectionSize(0) == 40
-    for column in (1, 2, 3, 4, 5):
+    for column in (1, 2, 3, 4):
         assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Stretch
-    assert header.sectionResizeMode(6) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionSize(6) == 140
-    assert header.sectionResizeMode(7) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionSize(7) == 250
+    for column, width in ((5, 120), (6, 120), (7, 140), (8, 140), (9, 220)):
+        assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.Fixed
+        assert header.sectionSize(column) == width
     assert window.table.isColumnHidden(2)
     assert window.table.isColumnHidden(3)
 

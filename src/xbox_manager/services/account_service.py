@@ -166,13 +166,10 @@ class AccountService:
                 "chênh lệch hoặc rò rỉ nội bộ."
             )
 
-        if isinstance(reason, str):
-            try:
-                resolution_reason = ReconciliationResolutionReason(reason)
-            except ValueError as exc:
-                raise ValidationError("Lý do giải quyết không hợp lệ.") from exc
-        else:
-            resolution_reason = reason
+        try:
+            resolution_reason = ReconciliationResolutionReason(reason)
+        except ValueError as exc:
+            raise ValidationError("Lý do giải quyết không hợp lệ.") from exc
 
         resolver_name = (resolved_by or "").strip()
         if not resolver_name:
