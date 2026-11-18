@@ -355,9 +355,7 @@ def initialize_database(conn: sqlite3.Connection) -> None:
             cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
             columns = get_account_columns(conn)
             if "imported_at" not in columns:
-                cursor.execute(
-                    "ALTER TABLE accounts ADD COLUMN imported_at TEXT NULL;"
-                )
+                cursor.execute("ALTER TABLE accounts ADD COLUMN imported_at TEXT NULL;")
                 cursor.execute(
                     "UPDATE accounts SET imported_at = created_at WHERE imported_at IS NULL;"
                 )
@@ -387,9 +385,13 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                     "reconciliation_resolution_reason IN ('SELLER_FRAUD', 'INTERNAL_LEAK', 'OTHER'));"
                 )
             if "reconciliation_resolved_by" not in columns:
-                cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_resolved_by TEXT NULL;")
+                cursor.execute(
+                    "ALTER TABLE accounts ADD COLUMN reconciliation_resolved_by TEXT NULL;"
+                )
             if "reconciliation_resolved_at" not in columns:
-                cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_resolved_at TEXT NULL;")
+                cursor.execute(
+                    "ALTER TABLE accounts ADD COLUMN reconciliation_resolved_at TEXT NULL;"
+                )
             if "reconciliation_note" not in columns:
                 cursor.execute("ALTER TABLE accounts ADD COLUMN reconciliation_note TEXT NULL;")
             cursor.execute("PRAGMA user_version = 10;")

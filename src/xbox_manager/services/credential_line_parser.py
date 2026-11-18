@@ -209,9 +209,7 @@ class CredentialLineParser:
         balance_span: tuple[int, int] | None = None
         for candidate in reversed(list(self._balance_token_pattern.finditer(line))):
             span = (candidate.start(), candidate.end())
-            if all(
-                self._segment_password(line, seg, span) for seg in segments.values()
-            ):
+            if all(self._segment_password(line, seg, span) for seg in segments.values()):
                 try:
                     balance_amount = Decimal(candidate.group(0).replace(",", "."))
                 except InvalidOperation:

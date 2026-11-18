@@ -134,14 +134,16 @@ def test_account_table_update_items_batch_preserves_initial_balance_and_reconcil
 ) -> None:
     qtbot.wait(0)
     model = AccountTableModel()
-    model.set_items([
-        make_item(
-            account_id=12,
-            balance_amount=15.0,
-            initial_balance=250.0,
-            reconciliation_status=ReconciliationStatus.PENDING,
-        )
-    ])
+    model.set_items(
+        [
+            make_item(
+                account_id=12,
+                balance_amount=15.0,
+                initial_balance=250.0,
+                reconciliation_status=ReconciliationStatus.PENDING,
+            )
+        ]
+    )
 
     from xbox_manager.core.entities import Account
 

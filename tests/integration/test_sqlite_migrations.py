@@ -105,10 +105,7 @@ class TestSqliteMigrations:
         configure_connection(conn)
         initialize_database(conn)
 
-        columns = {
-            row[1]: row
-            for row in conn.execute("PRAGMA table_info(accounts);").fetchall()
-        }
+        columns = {row[1]: row for row in conn.execute("PRAGMA table_info(accounts);").fetchall()}
         assert columns["initial_balance"][2].upper() == "REAL"
         assert columns["initial_balance"][3] == 0
         assert columns["initial_balance"][4] is None
@@ -121,8 +118,7 @@ class TestSqliteMigrations:
             ("reconciliation-default@example.com",),
         )
         row = conn.execute(
-            "SELECT initial_balance, reconciliation_status FROM accounts "
-            "WHERE identifier = ?;",
+            "SELECT initial_balance, reconciliation_status FROM accounts WHERE identifier = ?;",
             ("reconciliation-default@example.com",),
         ).fetchone()
         assert row is not None

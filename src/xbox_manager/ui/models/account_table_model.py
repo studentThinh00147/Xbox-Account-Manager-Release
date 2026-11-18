@@ -388,7 +388,9 @@ class AccountTableModel(QAbstractTableModel):
             f"Cập nhật: {updated_text}",
         ]
         if item.balance_amount is not None:
-            lines.append(f"Số dư: {item.balance_amount:,.2f} {item.balance_currency or ''}".rstrip())
+            lines.append(
+                f"Số dư: {item.balance_amount:,.2f} {item.balance_currency or ''}".rstrip()
+            )
         guidance = {
             ViewState.FRESH: "Hoạt động bình thường.",
             ViewState.STALE: "Cần kiểm tra lại số dư.",

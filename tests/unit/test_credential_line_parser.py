@@ -303,16 +303,53 @@ class TestEmailPairOptionalBalanceAndDelimiters:
     @pytest.mark.parametrize(
         ("line", "password", "mbox_password", "balance"),
         [
-            ("a@hotmail.com  TEPfbo10151  r@hc0210.top  QqaeBrPrK", "TEPfbo10151", "QqaeBrPrK", None),
-            ("a@hotmail.com|TEPfbo10151|r@hc0210.top|QqaeBrPrK|150", "TEPfbo10151", "QqaeBrPrK", Decimal("150")),
-            ("a@hotmail.com | TEPfbo10151 | r@hc0210.top | QqaeBrPrK | 150", "TEPfbo10151", "QqaeBrPrK", Decimal("150")),
-            ("a@hotmail.com----TEPfbo10151----r@hc0210.top----QqaeBrPrK----150", "TEPfbo10151", "QqaeBrPrK", Decimal("150")),
-            ("a@hotmail.com  TEPfbo10151  r@hc0210.top  987654321  150", "TEPfbo10151", "987654321", Decimal("150")),
-            ("a@hotmail.com  TEPfbo10151  r@hc0210.top  987654321", "TEPfbo10151", "987654321", None),
-            ("a@hotmail.com  123456  r@hc0210.top  987654321  150", "123456", "987654321", Decimal("150")),
+            (
+                "a@hotmail.com  TEPfbo10151  r@hc0210.top  QqaeBrPrK",
+                "TEPfbo10151",
+                "QqaeBrPrK",
+                None,
+            ),
+            (
+                "a@hotmail.com|TEPfbo10151|r@hc0210.top|QqaeBrPrK|150",
+                "TEPfbo10151",
+                "QqaeBrPrK",
+                Decimal("150"),
+            ),
+            (
+                "a@hotmail.com | TEPfbo10151 | r@hc0210.top | QqaeBrPrK | 150",
+                "TEPfbo10151",
+                "QqaeBrPrK",
+                Decimal("150"),
+            ),
+            (
+                "a@hotmail.com----TEPfbo10151----r@hc0210.top----QqaeBrPrK----150",
+                "TEPfbo10151",
+                "QqaeBrPrK",
+                Decimal("150"),
+            ),
+            (
+                "a@hotmail.com  TEPfbo10151  r@hc0210.top  987654321  150",
+                "TEPfbo10151",
+                "987654321",
+                Decimal("150"),
+            ),
+            (
+                "a@hotmail.com  TEPfbo10151  r@hc0210.top  987654321",
+                "TEPfbo10151",
+                "987654321",
+                None,
+            ),
+            (
+                "a@hotmail.com  123456  r@hc0210.top  987654321  150",
+                "123456",
+                "987654321",
+                Decimal("150"),
+            ),
         ],
     )
-    def test_pair_lines(self, line: str, password: str, mbox_password: str, balance: Decimal | None) -> None:
+    def test_pair_lines(
+        self, line: str, password: str, mbox_password: str, balance: Decimal | None
+    ) -> None:
         parsed = CredentialLineParser().parse_extended(line)
         assert parsed is not None
         assert parsed.identifier == "a@hotmail.com"

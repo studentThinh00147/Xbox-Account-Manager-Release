@@ -247,7 +247,9 @@ class BalanceCheckService:
                     if callable(sync_for_account):
                         orders = await sync_for_account(account)
                     else:
-                        orders = await order_history_service.sync_order_history(persisted_account_id)
+                        orders = await order_history_service.sync_order_history(
+                            persisted_account_id
+                        )
                     order_sync_succeeded = True
             except Exception:
                 logger.warning(

@@ -76,9 +76,7 @@ class ReconciliationStateMachine:
 
         if cls._has_spend_between(orders, imported_at, first_check_at):
             return cls.transition(current, ReconciliationStatus.INTERNAL_LEAK)
-        if received_at is not None and cls._has_spend_between(
-            orders, received_at, imported_at
-        ):
+        if received_at is not None and cls._has_spend_between(orders, received_at, imported_at):
             return cls.transition(current, ReconciliationStatus.INTERNAL_LEAK)
         return cls.transition(current, ReconciliationStatus.DISPUTED_DIFF)
 

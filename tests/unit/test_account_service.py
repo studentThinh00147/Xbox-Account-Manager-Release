@@ -64,7 +64,9 @@ class TestReconciliationResolutionFlow:
         )
 
         assert resolved.reconciliation_status == ReconciliationStatus.RESOLVED
-        assert resolved.reconciliation_resolution_reason == ReconciliationResolutionReason.SELLER_FRAUD
+        assert (
+            resolved.reconciliation_resolution_reason == ReconciliationResolutionReason.SELLER_FRAUD
+        )
         assert resolved.reconciliation_resolved_by == "Nguyễn Văn A"
         assert resolved.reconciliation_note == "Người bán đã hoàn tiền và xác nhận gian lận"
 
@@ -1769,7 +1771,9 @@ class TestManualInitialBalanceEdit:
     """Initial balance can be supplied later, but only before first reconciliation."""
 
     def _create(self, service: AccountService) -> Account:
-        return service.create_account(AccountCreateDTO(identifier="user@hotmail.com", password="pw"))
+        return service.create_account(
+            AccountCreateDTO(identifier="user@hotmail.com", password="pw")
+        )
 
     def test_set_initial_balance_while_pending(self, service: AccountService) -> None:
         account = self._create(service)

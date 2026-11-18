@@ -172,15 +172,17 @@ def _make_field_with_copy(
     return container
 
 
-
 def _qdatetime_to_utc(value: QDateTime) -> datetime:
     """Convert a Qt local-time value to an aware UTC datetime (UI boundary)."""
     return value.toPython().astimezone(UTC)
 
+
 class ReconciliationResolutionDialog(QDialog):
     """Manual resolution dialog for disputed or leaked accounts."""
 
-    def __init__(self, account: AccountListItemDTO, service: AccountService, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, account: AccountListItemDTO, service: AccountService, parent: QWidget | None = None
+    ) -> None:
         super().__init__(parent)
         self._account = account
         self._service = service
@@ -190,8 +192,12 @@ class ReconciliationResolutionDialog(QDialog):
 
         self.reason_combo = QComboBox()
         self.reason_combo.addItem("-- Chọn lý do --", "")
-        self.reason_combo.addItem("Người bán gian lận", ReconciliationResolutionReason.SELLER_FRAUD.value)
-        self.reason_combo.addItem("Rò rỉ nội bộ", ReconciliationResolutionReason.INTERNAL_LEAK.value)
+        self.reason_combo.addItem(
+            "Người bán gian lận", ReconciliationResolutionReason.SELLER_FRAUD.value
+        )
+        self.reason_combo.addItem(
+            "Rò rỉ nội bộ", ReconciliationResolutionReason.INTERNAL_LEAK.value
+        )
         self.reason_combo.addItem("Khác", ReconciliationResolutionReason.OTHER.value)
 
         self.resolver_edit = QLineEdit()
@@ -392,7 +398,9 @@ class AccountDialog(QDialog):
             self.initial_balance_value()
         except ValueError:
             QMessageBox.warning(
-                self, "Số dư không hợp lệ", "Số dư khởi tạo phải là số không âm, ví dụ 150 hoặc 150.5."
+                self,
+                "Số dư không hợp lệ",
+                "Số dư khởi tạo phải là số không âm, ví dụ 150 hoặc 150.5.",
             )
             self.initial_balance.setFocus()
             return
@@ -1160,7 +1168,9 @@ class AccountWindow(QMainWindow):
         dialog.identifier.setReadOnly(True)
         dialog.display_name.setText(item.display_name or "")
         if item.received_at is not None:
-            dialog.received_at.setDateTime(QDateTime.fromSecsSinceEpoch(int(item.received_at.timestamp())))
+            dialog.received_at.setDateTime(
+                QDateTime.fromSecsSinceEpoch(int(item.received_at.timestamp()))
+            )
 
         initial_balance = item.initial_balance
         if initial_balance is not None:

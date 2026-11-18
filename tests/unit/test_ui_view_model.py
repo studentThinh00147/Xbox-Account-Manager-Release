@@ -4,7 +4,14 @@ from typing import ClassVar
 
 import pytest
 from PySide6.QtCore import QDateTime, Qt
-from PySide6.QtWidgets import QApplication, QHeaderView, QLabel, QMessageBox, QPushButton, QSizePolicy
+from PySide6.QtWidgets import (
+    QApplication,
+    QHeaderView,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QSizePolicy,
+)
 from pytestqt.qtbot import QtBot
 
 from tests.unit.mail_config_fakes import FakeMailProbe, FakeMailRepository
@@ -198,7 +205,9 @@ def test_account_dialog_rejects_future_received_at(
     assert dialog.received_at.maximumDateTime() >= QDateTime.currentDateTime().addSecs(-10)
     assert dialog.received_at.dateTime() <= dialog.received_at.maximumDateTime()
 
-    monkeypatch.setattr("xbox_manager.ui.views.account_window.QMessageBox.warning", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "xbox_manager.ui.views.account_window.QMessageBox.warning", lambda *args, **kwargs: None
+    )
     dialog._validate()
 
 

@@ -92,9 +92,7 @@ class TestInitialBalanceDialog:
         with pytest.raises(ValueError):
             dialog.initial_balance_value()
 
-    def test_invalid_value_blocks_save(
-        self, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_invalid_value_blocks_save(self, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
         warnings: list[str] = []
         monkeypatch.setattr(
             "xbox_manager.ui.views.account_window.QMessageBox.warning",
