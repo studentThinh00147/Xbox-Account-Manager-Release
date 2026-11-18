@@ -10,7 +10,16 @@ from pathlib import Path
 
 from xbox_manager.core.exceptions import DatabaseCorruptedError, PersistenceError
 
-TARGET_SCHEMA_VERSION = 10
+TARGET_SCHEMA_VERSION = 11
+
+# Must stay semantically identical to the priority CASE used by
+# SqliteAccountRepository.search_and_filter_rows so SQLite can use the expression index.
+_RECONCILIATION_PRIORITY_EXPR = (
+    "CASE reconciliation_status "
+    "WHEN 'DISPUTED_DIFF' THEN 0 WHEN 'INTERNAL_LEAK' THEN 0 "
+    "WHEN 'PENDING' THEN 1 WHEN 'VERIFIED_MATCH' THEN 2 "
+    "WHEN 'RESOLVED' THEN 3 ELSE 4 END"
+)
 
 MAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
@@ -402,6 +411,28 @@ def initialize_database(conn: sqlite3.Connection) -> None:
                 conn.rollback()
             raise DatabaseCorruptedError(
                 "Failed to upgrade database schema from version 9 to version 10",
+                safe_details=str(exc),
+            ) from exc
+        finally:
+            cursor.close()
+
+    if get_schema_version(conn) == 10:
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE TRANSACTION;")
+            for direction in ("ASC", "DESC"):
+                cursor.execute(
+                    f"CREATE INDEX IF NOT EXISTS "
+                    f"idx_accounts_reconciliation_priority_id_{direction.lower()} "
+                    f"ON accounts(({_RECONCILIATION_PRIORITY_EXPR}), id {direction});"
+                )
+            cursor.execute("PRAGMA user_version = 11;")
+            conn.commit()
+        except sqlite3.Error as exc:
+            with contextlib.suppress(sqlite3.Error):
+                conn.rollback()
+            raise DatabaseCorruptedError(
+                "Failed to upgrade database schema from version 10 to version 11",
                 safe_details=str(exc),
             ) from exc
         finally:

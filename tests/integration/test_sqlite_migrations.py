@@ -80,7 +80,7 @@ class TestSqliteMigrations:
         conn.close()
 
     def test_target_schema_version_is_ten(self) -> None:
-        assert TARGET_SCHEMA_VERSION == 10
+        assert TARGET_SCHEMA_VERSION == 11
 
     def test_stable_v7_database_gains_reconciliation_columns(self) -> None:
         """A DB already at stable's v7 (last_error_* only) must still be upgraded."""

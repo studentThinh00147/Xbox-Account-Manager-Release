@@ -161,6 +161,12 @@ ON accounts(balance_amount);
 CREATE INDEX IF NOT EXISTS idx_accounts_reconciliation_status
 ON accounts(reconciliation_status);
 
+CREATE INDEX IF NOT EXISTS idx_accounts_reconciliation_priority_id_asc
+ON accounts((CASE reconciliation_status WHEN 'DISPUTED_DIFF' THEN 0 WHEN 'INTERNAL_LEAK' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'VERIFIED_MATCH' THEN 2 WHEN 'RESOLVED' THEN 3 ELSE 4 END), id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_accounts_reconciliation_priority_id_desc
+ON accounts((CASE reconciliation_status WHEN 'DISPUTED_DIFF' THEN 0 WHEN 'INTERNAL_LEAK' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'VERIFIED_MATCH' THEN 2 WHEN 'RESOLVED' THEN 3 ELSE 4 END), id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_accounts_tags
 ON accounts(tags) WHERE tags IS NOT NULL;
 
